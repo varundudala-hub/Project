@@ -204,8 +204,7 @@ export class CarController {
 
     const wallContact =
       hitCount === 1 &&
-      this.tmpAvgNormal.y < this.tmpAvgNormal.length() * 0.85 &&
-      this.speed > 8;
+      this.tmpAvgNormal.y < this.tmpAvgNormal.length() * 0.85;
     this.isGrounded =
       hitCount >= 2 || (hitCount === 1 && this.tmpUp.y > 0.5) || wallContact;
 
@@ -356,7 +355,10 @@ export class CarController {
         );
       } else if (this.isGrounded || this.coyoteTimer < 0.14) {
         // First jump
-        const jumpNormal = this.tmpUp.y > 0.35 ? this.tmpUp : new THREE.Vector3(0, 1, 0);
+        const jumpNormal =
+          this.tmpAvgNormal.lengthSq() > 0.5
+            ? this.tmpAvgNormal
+            : new THREE.Vector3(0, 1, 0);
         this.body.applyImpulse(
           {
             x: jumpNormal.x * 12.2 * mass,

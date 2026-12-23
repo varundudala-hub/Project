@@ -2,14 +2,19 @@ import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 
-const port = Number(process.env.MULTIPLAYER_PORT ?? 5174);
+const port = Number(process.env.PORT ?? process.env.MULTIPLAYER_PORT ?? 5174);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
-  throw new Error('MULTIPLAYER_PORT must be a valid TCP port');
+  throw new Error('PORT or MULTIPLAYER_PORT must be a valid TCP port');
 }
 
 const rooms = new Map();
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const httpServer = createServer((_request, response) => {
+const httpServer = createServer((request, response) => {
+  const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+  if (request.method === 'GET' && pathname === '/health') {
+    response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end('ok');
+    return;
+  }
   response.writeHead(404).end();
 });
 const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
