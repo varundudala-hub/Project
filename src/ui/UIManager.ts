@@ -19,6 +19,10 @@ import {
 
 export interface UIActions {
   onStartMatch: (mode: GameMode, difficulty: AIDifficulty) => void;
+  onStartLocalMatch: () => void;
+  onCreateOnlineRoom: () => void;
+  onJoinOnlineRoom: (code: string) => void;
+  onCancelOnlineRoom: () => void;
   onOpenGarage: () => void;
   onCloseGarage: () => void;
   onGarageTeamToggle: (team: Team) => void;
@@ -44,6 +48,7 @@ export class UIManager {
   private menuEl!: HTMLElement;
   private playModalEl!: HTMLElement;
   private practiceModalEl!: HTMLElement;
+  private multiplayerModalEl!: HTMLElement;
   private settingsModalEl!: HTMLElement;
   private quitModalEl!: HTMLElement;
   private hudEl!: HTMLElement;
@@ -95,6 +100,9 @@ export class UIManager {
           <div class="menu-nav">
             <button id="btn-menu-play" class="btn btn-primary">
               <span>PLAY MATCH</span><span class="btn-tag">1V1 / 2V2</span>
+            </button>
+            <button id="btn-menu-multiplayer" class="btn">
+              <span>MULTIPLAYER</span><span class="btn-tag">LOCAL / ONLINE</span>
             </button>
             <button id="btn-menu-practice" class="btn">
               <span>PRACTICE</span><span class="btn-tag">FREE PLAY / DRILLS</span>
@@ -157,6 +165,34 @@ export class UIManager {
           <button id="btn-start-match" class="btn btn-primary" style="width:100%; margin-top:6px;">
             KICKOFF MATCH (5:00)
           </button>
+        </div>
+      </div>
+
+      <!-- MULTIPLAYER MODAL -->
+      <div id="modal-multiplayer" class="modal-backdrop interactive hidden">
+        <div class="glass-panel modal-card" style="max-width:560px;">
+          <div class="modal-header">
+            <h2>MULTIPLAYER</h2>
+            <button id="btn-multiplayer-close" class="btn btn-sm">CLOSE</button>
+          </div>
+          <button id="btn-start-local" class="btn btn-primary">
+            LOCAL SPLIT-SCREEN
+          </button>
+          <p style="color:var(--text-muted); font-size:0.9rem;">
+            Player 1: WASD, Space, left Shift/Ctrl. Player 2: arrow keys, Enter, right Shift/Ctrl.
+          </p>
+          <div class="glass-panel" style="padding:18px; display:flex; flex-direction:column; gap:12px;">
+            <h3>ONLINE 1V1</h3>
+            <button id="btn-create-room" class="btn">CREATE ROOM</button>
+            <div style="display:flex; gap:10px;">
+              <input id="room-code" maxlength="5" autocomplete="off" placeholder="ROOM CODE" />
+              <button id="btn-join-room" class="btn btn-primary">JOIN</button>
+            </div>
+            <p id="room-status" role="status" aria-live="polite" style="color:var(--text-muted);"></p>
+            <p style="color:var(--text-muted); font-size:0.8rem;">
+              Online play needs the multiplayer server running and reachable by both players.
+            </p>
+          </div>
         </div>
       </div>
 
@@ -380,6 +416,7 @@ export class UIManager {
     this.menuEl = this.q('#screen-menu');
     this.playModalEl = this.q('#modal-play');
     this.practiceModalEl = this.q('#modal-practice');
+    this.multiplayerModalEl = this.q('#modal-multiplayer');
     this.settingsModalEl = this.q('#modal-settings');
     this.quitModalEl = this.q('#modal-quit');
     this.hudEl = this.q('#screen-hud');
@@ -421,6 +458,10 @@ export class UIManager {
       this.actions.onClickSound();
       this.practiceModalEl.classList.remove('hidden');
     };
+    this.q('#btn-menu-multiplayer').onclick = () => {
+      this.actions.onClickSound();
+      this.multiplayerModalEl.classList.remove('hidden');
+    };
     this.q('#btn-menu-garage').onclick = () => {
       this.actions.onClickSound();
       this.actions.onOpenGarage();
@@ -439,6 +480,25 @@ export class UIManager {
     this.q('#btn-play-close').onclick = () => {
       this.actions.onClickSound();
       this.playModalEl.classList.add('hidden');
+    };
+    this.q('#btn-multiplayer-close').onclick = () => {
+      this.actions.onClickSound();
+      this.multiplayerModalEl.classList.add('hidden');
+      this.actions.onCancelOnlineRoom();
+    };
+    this.q('#btn-start-local').onclick = () => {
+      this.actions.onClickSound();
+      this.multiplayerModalEl.classList.add('hidden');
+      this.actions.onStartLocalMatch();
+    };
+    this.q('#btn-create-room').onclick = () => {
+      this.actions.onClickSound();
+      this.actions.onCreateOnlineRoom();
+    };
+    this.q('#btn-join-room').onclick = () => {
+      this.actions.onClickSound();
+      const code = (this.q('#room-code') as HTMLInputElement).value.trim().toUpperCase();
+      this.actions.onJoinOnlineRoom(code);
     };
     this.playModalEl.querySelectorAll('[data-mode]').forEach((btn) => {
       (btn as HTMLElement).onclick = () => {
@@ -634,6 +694,7 @@ export class UIManager {
     this.garageEl.classList.add('hidden');
     this.playModalEl.classList.add('hidden');
     this.practiceModalEl.classList.add('hidden');
+    this.multiplayerModalEl.classList.add('hidden');
     this.settingsModalEl.classList.add('hidden');
     this.quitModalEl.classList.add('hidden');
   }
@@ -641,6 +702,11 @@ export class UIManager {
   public showMenu(): void {
     this.hideAllScreens();
     this.menuEl.classList.remove('hidden');
+  }
+
+  public updateNetworkStatus(message: string, roomCode = ''): void {
+    const status = this.q('#room-status');
+    status.textContent = roomCode ? `${message} ROOM CODE: ${roomCode}` : message;
   }
 
   public showHUD(isTraining: boolean): void {
@@ -665,12 +731,12 @@ export class UIManager {
     this.renderGarageTab();
   }
 
-  public showEndGame(stats: MatchStats): void {
+  public showEndGame(stats: MatchStats, playerTeam: Team = 'blue'): void {
     this.pauseEl.classList.add('hidden');
     this.endgameEl.classList.remove('hidden');
 
     const title = this.q('#endgame-title');
-    const isWin = stats.winner === 'blue';
+    const isWin = stats.winner === playerTeam;
     title.textContent = isWin ? 'VICTORY!' : 'DEFEAT';
     title.className = `endgame-title ${isWin ? 'victory' : 'defeat'}`;
 

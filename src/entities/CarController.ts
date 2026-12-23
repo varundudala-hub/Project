@@ -202,7 +202,12 @@ export class CarController {
       }
     }
 
-    this.isGrounded = hitCount >= 2 || (hitCount === 1 && this.tmpUp.y > 0.5);
+    const wallContact =
+      hitCount === 1 &&
+      this.tmpAvgNormal.y < this.tmpAvgNormal.length() * 0.85 &&
+      this.speed > 8;
+    this.isGrounded =
+      hitCount >= 2 || (hitCount === 1 && this.tmpUp.y > 0.5) || wallContact;
 
     if (this.isGrounded) {
       this.coyoteTimer = 0;
@@ -325,13 +330,14 @@ export class CarController {
             true
           );
         }
-        // Wall adhesion downforce at speed
-        if (this.tmpAvgNormal.y < 0.9 && this.speed > 14) {
+        // Keep the car pressed to steep surfaces so the suspension can maintain contact.
+        if (this.tmpAvgNormal.y < 0.9) {
+          const adhesion = this.speed > 14 ? 52 : 60;
           this.body.applyImpulse(
             {
-              x: -this.tmpAvgNormal.x * mass * 26 * dt,
-              y: -this.tmpAvgNormal.y * mass * 26 * dt,
-              z: -this.tmpAvgNormal.z * mass * 26 * dt,
+              x: -this.tmpAvgNormal.x * mass * adhesion * dt,
+              y: -this.tmpAvgNormal.y * mass * adhesion * dt,
+              z: -this.tmpAvgNormal.z * mass * adhesion * dt,
             },
             true
           );

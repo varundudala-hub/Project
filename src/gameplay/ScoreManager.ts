@@ -68,9 +68,7 @@ export class ScoreManager {
     } else {
       this.stats.orangeGoals++;
     }
-    if (isPlayerTouch && scoringTeam === 'blue') {
-      this.stats.playerGoals++;
-    }
+    if (isPlayerTouch) this.stats.playerGoals++;
 
     this.lastScorerTeam = scoringTeam;
     this.lastScorerName = scorerName || (scoringTeam === 'blue' ? 'BLUE TEAM' : 'ORANGE TEAM');

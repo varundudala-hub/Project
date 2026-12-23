@@ -308,6 +308,22 @@ body,
 
 .option-card.selected {
   border-color: var(--blue-primary);
+}
+
+#room-code {
+  min-width: 0;
+  flex: 1;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  background: rgba(7, 11, 20, 0.82);
+  color: var(--text-main);
+  font: 700 1rem var(--font-display);
+  letter-spacing: 0.14em;
+}
+
+#room-status {
+  overflow-wrap: anywhere;
   background: rgba(27, 140, 255, 0.18);
   box-shadow: 0 0 20px rgba(27, 140, 255, 0.25);
 }

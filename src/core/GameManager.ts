@@ -5,6 +5,7 @@ import {
   CarCustomization,
   CarInput,
   GameMode,
+  MatchPhase,
   Team,
   TrainingDrill,
 } from '../types/game';
@@ -21,6 +22,12 @@ import { ScoreManager } from '../gameplay/ScoreManager';
 import { DEFAULT_CUSTOMIZATION, GarageManager } from '../gameplay/GarageManager';
 import { UIManager } from '../ui/UIManager';
 import { buildCarVisuals, BuiltCarVisuals } from '../entities/CarMeshFactory';
+import {
+  MatchSnapshot,
+  MultiplayerClient,
+  MultiplayerMessage,
+  RigidBodySnapshot,
+} from '../network/MultiplayerClient';
 
 const TRAINING_DRILLS: TrainingDrill[] = [
   {
@@ -80,6 +87,7 @@ export class GameManager {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private threeCamera: THREE.PerspectiveCamera;
+  private secondCamera: THREE.PerspectiveCamera;
 
   private physics: PhysicsManager;
   private audio: AudioManager;
@@ -88,16 +96,27 @@ export class GameManager {
   private ball!: BallController;
   private boostManager!: BoostManager;
   private cameraController!: CameraController;
+  private secondCameraController: CameraController;
   private scoreManager: ScoreManager;
   private garageManager: GarageManager;
   private ui: UIManager;
 
   private cars: CarController[] = [];
   private playerCar: CarController | null = null;
+  private localSecondCar: CarController | null = null;
+  private networkRemoteCar: CarController | null = null;
   private aiControllers: AIController[] = [];
   private currentMode: GameMode = '1v1';
   private currentDifficulty: AIDifficulty = 'medium';
   private currentDrillIndex = 0;
+  private playerTeam: Team = 'blue';
+  private multiplayerKind: 'none' | 'local' | 'online' = 'none';
+  private multiplayerRole: 'host' | 'guest' | null = null;
+  private multiplayerClient: MultiplayerClient | null = null;
+  private remoteInput: CarInput = this.neutralInput();
+  private remoteJumpQueued = false;
+  private snapshotTimer = 0;
+  private networkResumePhase: MatchPhase = 'playing';
 
   // Garage 3D preview
   private garagePreview: BuiltCarVisuals | null = null;
@@ -110,6 +129,7 @@ export class GameManager {
   // Input state
   private keys = new Set<string>();
   private jumpQueued = false;
+  private secondJumpQueued = false;
 
   // Loop & timing
   private rafId = 0;
@@ -155,12 +175,26 @@ export class GameManager {
       0.3,
       500
     );
+    this.secondCamera = new THREE.PerspectiveCamera(
+      this.garageManager.settings.cameraFov,
+      window.innerWidth / 2 / window.innerHeight,
+      0.3,
+      500
+    );
 
     this.particles = new ParticleManager(this.scene);
     this.cameraController = new CameraController(this.threeCamera, this.garageManager.settings);
+    this.secondCameraController = new CameraController(
+      this.secondCamera,
+      this.garageManager.settings
+    );
 
     this.ui = new UIManager(this.garageManager.customization, this.garageManager.settings, {
       onStartMatch: (mode, diff) => this.startMatch(mode, diff),
+      onStartLocalMatch: () => this.startLocalMatch(),
+      onCreateOnlineRoom: () => this.connectToRoom({ type: 'create' }),
+      onJoinOnlineRoom: (code) => this.connectToRoom({ type: 'join', code }),
+      onCancelOnlineRoom: () => this.cancelOnlineRoom(),
       onOpenGarage: () => this.openGarage(),
       onCloseGarage: () => this.closeGarage(),
       onGarageTeamToggle: (team) => {
@@ -178,7 +212,7 @@ export class GameManager {
         this.audio.applySettings(settings);
       },
       onResume: () => this.resumeGame(),
-      onRestartMatch: () => this.startMatch(this.currentMode, this.currentDifficulty),
+      onRestartMatch: () => this.restartCurrentMatch(),
       onReturnToMenu: () => this.returnToMenu(),
       onNextTrainingDrill: () => this.nextTrainingDrill(),
       onResetTrainingDrill: () => this.applyTrainingDrill(this.currentDrillIndex),
@@ -303,10 +337,12 @@ export class GameManager {
       return;
     }
 
-    const isPlayerTouch =
-      this.ball.lastTouchTeam === scoringTeam &&
-      this.playerCar !== null &&
-      this.ball.lastTouchCarName === this.playerCar.name;
+    const isPlayerTouch = this.cars.some(
+      (car) =>
+        car.isPlayer &&
+        car.team === scoringTeam &&
+        car.name === this.ball.lastTouchCarName
+    );
 
     this.scoreManager.registerGoal(scoringTeam, this.ball.lastTouchCarName, isPlayerTouch);
 
@@ -341,6 +377,8 @@ export class GameManager {
     this.cars = [];
     this.aiControllers = [];
     this.playerCar = null;
+    this.localSecondCar = null;
+    this.networkRemoteCar = null;
   }
 
   private makeAICustomization(seed: number): CarCustomization {
@@ -352,18 +390,25 @@ export class GameManager {
     };
   }
 
-  private startMatch(mode: GameMode, difficulty: AIDifficulty): void {
+  private startMatch(
+    mode: GameMode,
+    difficulty: AIDifficulty,
+    options: { playerTeam?: Team; includeAI?: boolean; playerName?: string } = {}
+  ): void {
     this.audio.unlock();
     this.currentMode = mode;
     this.currentDifficulty = difficulty;
+    this.playerTeam = options.playerTeam ?? 'blue';
     this.clearMatchEntities();
     this.removeGaragePreview();
 
-    // Player Car (Blue Team)
+    const playerName =
+      options.playerName ??
+      (this.playerTeam === 'blue' ? 'STRIKER-01' : 'ORANGE-01');
     this.playerCar = new CarController(
-      'player',
-      'STRIKER-01',
-      'blue',
+      options.includeAI === false ? `network-${this.playerTeam}` : 'player',
+      playerName,
+      this.playerTeam,
       true,
       this.garageManager.customization,
       this.scene,
@@ -374,7 +419,7 @@ export class GameManager {
     this.playerCar.unlimitedBoost = mode === 'freeplay' || mode === 'training';
     this.cars.push(this.playerCar);
 
-    if (mode === '1v1') {
+    if (mode === '1v1' && options.includeAI !== false) {
       const opp = new CarController(
         'ai_orange_1',
         'VORTEX-AI',
@@ -388,7 +433,7 @@ export class GameManager {
       );
       this.cars.push(opp);
       this.aiControllers.push(new AIController(opp, difficulty, this.boostManager));
-    } else if (mode === '2v2') {
+    } else if (mode === '2v2' && options.includeAI !== false) {
       const mate = new CarController(
         'ai_blue_2',
         'WINGMAN-AI',
@@ -445,6 +490,206 @@ export class GameManager {
       this.playerCar.getPosition(this.tmpCarPos);
       this.playerCar.getForward(this.tmpCarFwd);
       this.cameraController.snapToCar(this.tmpCarPos, this.tmpCarFwd);
+    }
+  }
+
+  private startLocalMatch(): void {
+    this.cancelOnlineRoom();
+    this.multiplayerKind = 'local';
+    this.startMatch('1v1', 'medium', {
+      includeAI: false,
+      playerTeam: 'blue',
+      playerName: 'PLAYER 1',
+    });
+    this.localSecondCar = new CarController(
+      'local-orange',
+      'PLAYER 2',
+      'orange',
+      true,
+      this.garageManager.customization,
+      this.scene,
+      this.physics,
+      this.particles,
+      this.audio
+    );
+    this.cars.push(this.localSecondCar);
+    this.resetKickoffPositions();
+    this.localSecondCar.getPosition(this.tmpCarPos);
+    this.localSecondCar.getForward(this.tmpCarFwd);
+    this.secondCameraController.setMode('chase');
+    this.secondCameraController.snapToCar(this.tmpCarPos, this.tmpCarFwd);
+    this.onResize();
+  }
+
+  private startNetworkMatch(): void {
+    if (!this.multiplayerRole || !this.multiplayerClient) return;
+    this.multiplayerKind = 'online';
+    const playerTeam: Team = this.multiplayerRole === 'host' ? 'blue' : 'orange';
+    const remoteTeam: Team = playerTeam === 'blue' ? 'orange' : 'blue';
+    this.startMatch('1v1', 'medium', {
+      includeAI: false,
+      playerTeam,
+      playerName: `${playerTeam.toUpperCase()} PLAYER`,
+    });
+    this.networkRemoteCar = new CarController(
+      `network-${remoteTeam}`,
+      `${remoteTeam.toUpperCase()} PLAYER`,
+      remoteTeam,
+      false,
+      this.makeAICustomization(remoteTeam === 'blue' ? 2 : 1),
+      this.scene,
+      this.physics,
+      this.particles,
+      this.audio
+    );
+    this.cars.push(this.networkRemoteCar);
+    this.resetKickoffPositions();
+    this.snapshotTimer = 0;
+  }
+
+  private restartCurrentMatch(): void {
+    if (this.multiplayerKind === 'local') {
+      this.startLocalMatch();
+    } else if (this.multiplayerKind === 'online' && this.multiplayerRole) {
+      this.startNetworkMatch();
+    } else {
+      this.startMatch(this.currentMode, this.currentDifficulty);
+    }
+  }
+
+  private connectToRoom(request: { type: 'create' } | { type: 'join'; code: string }): void {
+    if (request.type === 'join' && !/^[A-Z0-9]{5}$/i.test(request.code)) {
+      this.ui.updateNetworkStatus('Enter the 5-character room code.');
+      return;
+    }
+    this.cancelOnlineRoom();
+    this.multiplayerKind = 'online';
+    this.multiplayerRole = request.type === 'create' ? 'host' : 'guest';
+    this.multiplayerClient = new MultiplayerClient((message) =>
+      this.handleMultiplayerMessage(message)
+    );
+    this.ui.updateNetworkStatus('Connecting to multiplayer server...');
+    this.multiplayerClient.connect(request);
+  }
+
+  private handleMultiplayerMessage(message: MultiplayerMessage): void {
+    switch (message.type) {
+      case 'room-created':
+        this.ui.updateNetworkStatus('Waiting for the other player. Share this code:', message.code);
+        break;
+      case 'room-joined':
+        this.ui.updateNetworkStatus('Joined room. Waiting for the match to start...');
+        break;
+      case 'room-ready':
+        this.ui.updateNetworkStatus('Opponent connected. Starting match...');
+        this.startNetworkMatch();
+        break;
+      case 'room-error':
+        this.ui.updateNetworkStatus(message.message);
+        break;
+      case 'peer-left':
+        this.ui.updateNetworkStatus('Opponent disconnected.');
+        if (this.multiplayerKind === 'online') this.setOnlinePauseState(true);
+        break;
+      case 'pause':
+        this.setOnlinePauseState(true);
+        break;
+      case 'resume':
+        this.setOnlinePauseState(false);
+        break;
+      case 'remote-input':
+        if (this.multiplayerRole === 'host') {
+          this.remoteInput = message.input;
+          this.remoteJumpQueued ||= message.input.jumpJustPressed;
+        }
+        break;
+      case 'snapshot':
+        if (this.multiplayerRole === 'guest') this.applyNetworkSnapshot(message.state);
+        break;
+    }
+  }
+
+  private cancelOnlineRoom(): void {
+    this.multiplayerClient?.dispose();
+    this.multiplayerClient = null;
+    this.multiplayerRole = null;
+    this.remoteInput = this.neutralInput();
+    this.remoteJumpQueued = false;
+    if (this.multiplayerKind === 'online') this.multiplayerKind = 'none';
+  }
+
+  private neutralInput(): CarInput {
+    return {
+      throttle: 0,
+      steer: 0,
+      jump: false,
+      jumpJustPressed: false,
+      boost: false,
+      drift: false,
+      pitch: 0,
+      yaw: 0,
+      roll: 0,
+    };
+  }
+
+  private snapshotBody(
+    body: CarController['body'] | BallController['body']
+  ): RigidBodySnapshot {
+    const position = body.translation();
+    const rotation = body.rotation();
+    const linearVelocity = body.linvel();
+    const angularVelocity = body.angvel();
+    return {
+      translation: [position.x, position.y, position.z],
+      rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+      linearVelocity: [linearVelocity.x, linearVelocity.y, linearVelocity.z],
+      angularVelocity: [angularVelocity.x, angularVelocity.y, angularVelocity.z],
+    };
+  }
+
+  private applyBodySnapshot(
+    body: CarController['body'] | BallController['body'],
+    state: RigidBodySnapshot
+  ): void {
+    const [x, y, z] = state.translation;
+    const [qx, qy, qz, qw] = state.rotation;
+    const [vx, vy, vz] = state.linearVelocity;
+    const [avx, avy, avz] = state.angularVelocity;
+    body.setTranslation({ x, y, z }, true);
+    body.setRotation({ x: qx, y: qy, z: qz, w: qw }, true);
+    body.setLinvel({ x: vx, y: vy, z: vz }, true);
+    body.setAngvel({ x: avx, y: avy, z: avz }, true);
+  }
+
+  private sendNetworkSnapshot(): void {
+    if (this.multiplayerRole !== 'host' || !this.multiplayerClient) return;
+    const cars: MatchSnapshot['cars'] = {};
+    for (const car of this.cars) {
+      cars[car.id] = { ...this.snapshotBody(car.body), boost: car.boost };
+    }
+    this.multiplayerClient.sendSnapshot({
+      cars,
+      ball: this.snapshotBody(this.ball.body),
+      phase: this.scoreManager.phase,
+      timeRemaining: this.scoreManager.timeRemaining,
+      stats: { ...this.scoreManager.stats },
+    });
+  }
+
+  private applyNetworkSnapshot(snapshot: MatchSnapshot): void {
+    for (const car of this.cars) {
+      const state = snapshot.cars[car.id];
+      if (!state) continue;
+      this.applyBodySnapshot(car.body, state);
+      car.boost = state.boost;
+    }
+    this.applyBodySnapshot(this.ball.body, snapshot.ball);
+    const wasEnded = this.scoreManager.phase === 'ended';
+    this.scoreManager.phase = snapshot.phase;
+    this.scoreManager.timeRemaining = snapshot.timeRemaining;
+    this.scoreManager.stats = { ...snapshot.stats };
+    if (!wasEnded && snapshot.phase === 'ended') {
+      this.ui.showEndGame(this.scoreManager.stats, this.playerTeam);
     }
   }
 
@@ -517,6 +762,8 @@ export class GameManager {
   }
 
   private openGarage(): void {
+    this.cancelOnlineRoom();
+    this.multiplayerKind = 'none';
     this.clearMatchEntities();
     this.ball.mesh.visible = false;
     this.scoreManager.phase = 'garage';
@@ -572,6 +819,10 @@ export class GameManager {
       this.scoreManager.phase === 'overtime' ||
       this.scoreManager.phase === 'countdown'
     ) {
+      if (this.multiplayerKind === 'online') {
+        this.multiplayerClient?.sendControl('pause');
+        return;
+      }
       this.scoreManager.phase = 'paused';
       this.audio.updateCarAudio(0, 0, false, false);
       this.ui.showPause();
@@ -580,6 +831,10 @@ export class GameManager {
 
   private resumeGame(): void {
     if (this.scoreManager.phase === 'paused') {
+      if (this.multiplayerKind === 'online') {
+        this.multiplayerClient?.sendControl('resume');
+        return;
+      }
       this.scoreManager.phase = this.scoreManager.stats.isOvertime
         ? 'overtime'
         : this.scoreManager.countdownTimer > 0 &&
@@ -591,13 +846,35 @@ export class GameManager {
     }
   }
 
+  private setOnlinePauseState(paused: boolean): void {
+    if (paused) {
+      if (
+        this.scoreManager.phase !== 'playing' &&
+        this.scoreManager.phase !== 'overtime' &&
+        this.scoreManager.phase !== 'countdown'
+      ) {
+        return;
+      }
+      this.networkResumePhase = this.scoreManager.phase;
+      this.scoreManager.phase = 'paused';
+      this.audio.updateCarAudio(0, 0, false, false);
+      this.ui.showPause();
+    } else if (this.scoreManager.phase === 'paused') {
+      this.scoreManager.phase = this.networkResumePhase;
+      this.ui.hidePause();
+    }
+  }
+
   private returnToMenu(): void {
+    this.cancelOnlineRoom();
+    this.multiplayerKind = 'none';
     this.clearMatchEntities();
     this.ball.mesh.visible = true;
     this.ball.resetTo(0, this.ball.radius + 0.2, 0);
     this.scoreManager.phase = 'menu';
     this.audio.updateCarAudio(0, 0, false, false);
     this.cameraController.setMode('menu');
+    this.onResize();
     this.ui.showMenu();
   }
 
@@ -609,8 +886,12 @@ export class GameManager {
     const q = this.keys.has('KeyQ');
     const e = this.keys.has('KeyE');
     const space = this.keys.has('Space');
-    const shift = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
-    const ctrl = this.keys.has('ControlLeft') || this.keys.has('ControlRight');
+    const shift =
+      this.keys.has('ShiftLeft') ||
+      (this.multiplayerKind !== 'local' && this.keys.has('ShiftRight'));
+    const ctrl =
+      this.keys.has('ControlLeft') ||
+      (this.multiplayerKind !== 'local' && this.keys.has('ControlRight'));
 
     const throttle = (w ? 1 : 0) - (s ? 1 : 0);
     const steer = (a ? 1 : 0) - (d ? 1 : 0);
@@ -630,6 +911,28 @@ export class GameManager {
     };
   }
 
+  private readSecondPlayerInput(): CarInput {
+    const up = this.keys.has('ArrowUp');
+    const down = this.keys.has('ArrowDown');
+    const left = this.keys.has('ArrowLeft');
+    const right = this.keys.has('ArrowRight');
+    const throttle = (up ? 1 : 0) - (down ? 1 : 0);
+    const steer = (left ? 1 : 0) - (right ? 1 : 0);
+    const jumpJustPressed = this.secondJumpQueued;
+    this.secondJumpQueued = false;
+    return {
+      throttle,
+      steer,
+      jump: this.keys.has('Enter'),
+      jumpJustPressed,
+      boost: this.keys.has('ShiftRight'),
+      drift: this.keys.has('ControlRight'),
+      pitch: throttle,
+      yaw: steer,
+      roll: 0,
+    };
+  }
+
   private bindWindowEvents(): void {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
@@ -641,8 +944,12 @@ export class GameManager {
   }
 
   private onResize = (): void => {
-    this.threeCamera.aspect = window.innerWidth / window.innerHeight;
+    const viewportWidth =
+      this.multiplayerKind === 'local' ? window.innerWidth / 2 : window.innerWidth;
+    this.threeCamera.aspect = viewportWidth / window.innerHeight;
     this.threeCamera.updateProjectionMatrix();
+    this.secondCamera.aspect = window.innerWidth / 2 / window.innerHeight;
+    this.secondCamera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
   };
 
@@ -651,6 +958,9 @@ export class GameManager {
 
     if (e.code === 'Space' && !e.repeat) {
       this.jumpQueued = true;
+    }
+    if (e.code === 'Enter' && !e.repeat && this.multiplayerKind === 'local') {
+      this.secondJumpQueued = true;
     }
     this.keys.add(e.code);
 
@@ -791,7 +1101,7 @@ export class GameManager {
         this.tmpBallPos.set(0, 2, 0)
       );
       this.arena.updateVisuals(this.elapsedSec, false);
-      this.renderer.render(this.scene, this.threeCamera);
+      this.renderScene();
       return;
     }
 
@@ -807,7 +1117,7 @@ export class GameManager {
         0,
         this.tmpBallPos.set(0, 2, 0)
       );
-      this.renderer.render(this.scene, this.threeCamera);
+      this.renderScene();
       return;
     }
 
@@ -834,7 +1144,7 @@ export class GameManager {
         () => this.resetKickoffPositions(),
         () => {
           this.audio.updateCarAudio(0, 0, false, false);
-          this.ui.showEndGame(this.scoreManager.stats);
+          this.ui.showEndGame(this.scoreManager.stats, this.playerTeam);
         }
       );
 
@@ -844,6 +1154,9 @@ export class GameManager {
         this.scoreManager.phase === 'goal_scored';
 
       let playerInputThisFrame: CarInput | null = null;
+      let playerInputSent = false;
+      let secondPlayerInputThisFrame: CarInput | null = null;
+      let remoteInputThisFrame: CarInput | null = null;
 
       // Step fixed-timestep physics
       this.physics.step(frameDt, (dt) => {
@@ -855,6 +1168,40 @@ export class GameManager {
             playerInputThisFrame.jumpJustPressed = false;
           }
           this.playerCar.stepPhysics(dt, playerInputThisFrame, controlsEnabled);
+          if (this.multiplayerRole === 'guest' && !playerInputSent) {
+            this.multiplayerClient?.sendInput(playerInputThisFrame);
+            playerInputSent = true;
+          }
+        }
+
+        if (this.localSecondCar) {
+          if (!secondPlayerInputThisFrame) {
+            secondPlayerInputThisFrame = this.readSecondPlayerInput();
+          } else {
+            secondPlayerInputThisFrame.jumpJustPressed = false;
+          }
+          this.localSecondCar.stepPhysics(
+            dt,
+            secondPlayerInputThisFrame,
+            controlsEnabled
+          );
+        }
+
+        if (this.networkRemoteCar) {
+          if (this.multiplayerRole === 'host') {
+            if (!remoteInputThisFrame) {
+              remoteInputThisFrame = {
+                ...this.remoteInput,
+                jumpJustPressed: this.remoteJumpQueued,
+              };
+              this.remoteJumpQueued = false;
+            } else {
+              remoteInputThisFrame.jumpJustPressed = false;
+            }
+            this.networkRemoteCar.stepPhysics(dt, remoteInputThisFrame, controlsEnabled);
+          } else {
+            this.networkRemoteCar.stepPhysics(dt, this.neutralInput(), false);
+          }
         }
 
         for (const ai of this.aiControllers) {
@@ -874,6 +1221,13 @@ export class GameManager {
       this.boostManager.update(frameDt, this.elapsedSec, this.cars);
       this.particles.update(frameDt);
       this.arena.updateVisuals(this.elapsedSec, this.scoreManager.phase === 'goal_scored');
+      if (this.multiplayerRole === 'host') {
+        this.snapshotTimer += frameDt;
+        if (this.snapshotTimer >= 1 / 30) {
+          this.snapshotTimer = 0;
+          this.sendNetworkSnapshot();
+        }
+      }
 
       // Camera & Audio & HUD updates
       if (this.playerCar) {
@@ -890,6 +1244,20 @@ export class GameManager {
           this.playerCar.speed,
           this.tmpBallPos
         );
+
+        if (this.localSecondCar) {
+          this.localSecondCar.getPosition(this.tmpCarPos);
+          this.localSecondCar.getVelocity(this.tmpCarVel);
+          this.localSecondCar.getForward(this.tmpCarFwd);
+          this.secondCameraController.update(
+            frameDt,
+            this.tmpCarPos,
+            this.tmpCarVel,
+            this.tmpCarFwd,
+            this.localSecondCar.speed,
+            this.tmpBallPos
+          );
+        }
 
         const throttleActive = this.keys.has('KeyW') ? 1 : this.keys.has('KeyS') ? -1 : 0;
         this.audio.updateCarAudio(
@@ -913,8 +1281,27 @@ export class GameManager {
       }
     }
 
-    this.renderer.render(this.scene, this.threeCamera);
+    this.renderScene();
   };
+
+  private renderScene(): void {
+    if (!this.localSecondCar) {
+      this.renderer.render(this.scene, this.threeCamera);
+      return;
+    }
+
+    const leftWidth = Math.floor(window.innerWidth / 2);
+    const rightWidth = window.innerWidth - leftWidth;
+    this.renderer.setScissorTest(true);
+    this.renderer.setViewport(0, 0, leftWidth, window.innerHeight);
+    this.renderer.setScissor(0, 0, leftWidth, window.innerHeight);
+    this.renderer.render(this.scene, this.threeCamera);
+    this.renderer.setViewport(leftWidth, 0, rightWidth, window.innerHeight);
+    this.renderer.setScissor(leftWidth, 0, rightWidth, window.innerHeight);
+    this.renderer.render(this.scene, this.secondCamera);
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+  }
 
   public dispose(): void {
     this.disposed = true;
@@ -927,6 +1314,8 @@ export class GameManager {
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
 
+    this.cancelOnlineRoom();
+    this.multiplayerKind = 'none';
     this.clearMatchEntities();
     this.removeGaragePreview();
     this.ball.dispose();

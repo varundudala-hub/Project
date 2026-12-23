@@ -4,16 +4,19 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node dev-server.js",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "multiplayer": "node multiplayer-server.js"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.14.0",
-    "three": "^0.170.0"
+    "three": "^0.170.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/three": "^0.170.0",
+    "postcss": "^8.5.35",
     "typescript": "^5.6.3",
     "vite": "^6.0.1"
   }
