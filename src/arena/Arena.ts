@@ -20,8 +20,10 @@ export class Arena {
   public orangeGoalSensorHandle = -1;
 
   private spectatorMesh: THREE.InstancedMesh | null = null;
+  private spectatorHeadMesh: THREE.InstancedMesh | null = null;
   private spectatorCount = 0;
   private spectatorBaseColors: THREE.Color[] = [];
+  private spectatorHeadBaseColors: THREE.Color[] = [];
   private floodLights: THREE.PointLight[] = [];
   private goalFrameBlueMat!: THREE.MeshStandardMaterial;
   private goalFrameOrangeMat!: THREE.MeshStandardMaterial;
@@ -44,11 +46,11 @@ export class Arena {
     canvas.height = 1536;
     const ctx = canvas.getContext('2d')!;
 
-    // Base dark turf gradient
+    // Natural turf gradient
     const bgGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    bgGrad.addColorStop(0, '#0a1c2e');
-    bgGrad.addColorStop(0.5, '#0e2839');
-    bgGrad.addColorStop(1, '#261712');
+    bgGrad.addColorStop(0, '#286b38');
+    bgGrad.addColorStop(0.5, '#347b3d');
+    bgGrad.addColorStop(1, '#286b38');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -56,25 +58,8 @@ export class Arena {
     const stripes = 12;
     const stripeH = canvas.height / stripes;
     for (let i = 0; i < stripes; i++) {
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.06)';
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(190,230,150,0.08)' : 'rgba(0,35,12,0.11)';
       ctx.fillRect(0, i * stripeH, canvas.width, stripeH);
-    }
-
-    // Subtle hexagonal cyber grid
-    ctx.strokeStyle = 'rgba(36, 240, 255, 0.06)';
-    ctx.lineWidth = 1.5;
-    const step = 48;
-    for (let y = 0; y <= canvas.height; y += step) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(canvas.width, y);
-      ctx.stroke();
-    }
-    for (let x = 0; x <= canvas.width; x += step) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, canvas.height);
-      ctx.stroke();
     }
 
     // Field border lines
@@ -83,8 +68,8 @@ export class Arena {
     const fw = canvas.width - padX * 2;
     const fh = canvas.height - padY * 2;
 
-    ctx.strokeStyle = 'rgba(230, 245, 255, 0.72)';
-    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(245, 250, 239, 0.86)';
+    ctx.lineWidth = 5;
     ctx.strokeRect(padX, padY, fw, fh);
 
     // Halfway line
@@ -96,17 +81,17 @@ export class Arena {
     // Center circle & dot
     ctx.beginPath();
     ctx.arc(canvas.width / 2, canvas.height / 2, 130, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(36, 240, 255, 0.65)';
+    ctx.strokeStyle = 'rgba(245, 250, 239, 0.86)';
     ctx.lineWidth = 7;
     ctx.stroke();
 
     ctx.beginPath();
     ctx.arc(canvas.width / 2, canvas.height / 2, 14, 0, Math.PI * 2);
-    ctx.fillStyle = '#24f0ff';
+    ctx.fillStyle = 'rgba(245, 250, 239, 0.9)';
     ctx.fill();
 
     // Blue penalty box (top = -Z)
-    ctx.strokeStyle = 'rgba(27, 140, 255, 0.85)';
+    ctx.strokeStyle = 'rgba(245, 250, 239, 0.86)';
     ctx.lineWidth = 6;
     ctx.strokeRect(canvas.width / 2 - 210, padY, 420, 195);
     ctx.beginPath();
@@ -114,7 +99,7 @@ export class Arena {
     ctx.stroke();
 
     // Orange penalty box (bottom = +Z)
-    ctx.strokeStyle = 'rgba(255, 107, 26, 0.85)';
+    ctx.strokeStyle = 'rgba(245, 250, 239, 0.86)';
     ctx.strokeRect(canvas.width / 2 - 210, canvas.height - padY - 195, 420, 195);
     ctx.beginPath();
     ctx.arc(canvas.width / 2, canvas.height - padY - 195, 95, Math.PI, Math.PI * 2);
@@ -506,44 +491,124 @@ export class Arena {
       this.group.add(orangeEnd);
     }
 
-    // Instanced Spectator Crowd Lights
-    const dotGeo = this.track(new THREE.BoxGeometry(0.95, 1.35, 0.95));
-    const dotMat = this.track(new THREE.MeshBasicMaterial({ color: 0xffffff }));
-    const maxSpecs = 640;
-    this.spectatorMesh = new THREE.InstancedMesh(dotGeo, dotMat, maxSpecs);
+    // Individually colored, instanced spectators keep the packed stands lightweight.
+    const bodyMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.88,
+        vertexColors: true,
+        emissive: 0x171717,
+        emissiveIntensity: 0.35,
+      })
+    );
+    const headMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.92,
+        vertexColors: true,
+        emissive: 0x17120e,
+        emissiveIntensity: 0.25,
+      })
+    );
+    const bodyGeo = this.track(new THREE.CapsuleGeometry(0.28, 0.55, 3, 6));
+    const headGeo = this.track(new THREE.SphereGeometry(0.21, 8, 6));
+    const maxSpecs = 2800;
+    this.spectatorMesh = new THREE.InstancedMesh(bodyGeo, bodyMat, maxSpecs);
+    this.spectatorHeadMesh = new THREE.InstancedMesh(headGeo, headMat, maxSpecs);
 
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
+    const jerseyColors = [
+      0x357fc0, 0x52a4dd, 0xd66c42, 0xea864a, 0x78a565, 0x9c75ae,
+      0xe2dfd3, 0xcac9bd, 0x657186, 0xc74f5d,
+    ];
+    const skinColors = [0xf0c5a1, 0xd8a27e, 0xb97958, 0x8f5b43, 0xe7b995];
     let idx = 0;
 
-    for (let tier = 0; tier < 3; tier++) {
-      const y = 5.4 + tier * 3.8;
-      const xOffset = halfW + 6.5 + tier * 6.5;
-      for (let z = -halfL + 4; z <= halfL - 4; z += 4.2) {
-        if (idx + 2 > maxSpecs) break;
-        for (const side of [-1, 1]) {
-          dummy.position.set(side * xOffset, y, z + (Math.random() - 0.5) * 1.2);
-          dummy.rotation.set(0, 0, 0);
-          dummy.updateMatrix();
-          this.spectatorMesh.setMatrixAt(idx, dummy.matrix);
+    const addSpectator = (x: number, y: number, z: number, facing: number): void => {
+      if (idx >= maxSpecs) return;
+      const heightScale = 0.88 + Math.random() * 0.24;
+      const depthScale = 0.88 + Math.random() * 0.24;
+      const lean = (Math.random() - 0.5) * 0.14;
 
-          if (z < 0) {
-            color.setHex(Math.random() > 0.25 ? 0x2496ff : 0xffffff);
-          } else {
-            color.setHex(Math.random() > 0.25 ? 0xff7724 : 0xffffff);
-          }
-          this.spectatorBaseColors.push(color.clone());
-          this.spectatorMesh.setColorAt(idx, color);
-          idx++;
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(0, facing + lean, 0);
+      dummy.scale.set(depthScale, heightScale, depthScale);
+      dummy.updateMatrix();
+      this.spectatorMesh!.setMatrixAt(idx, dummy.matrix);
+
+      color.setHex(jerseyColors[Math.floor(Math.random() * jerseyColors.length)]);
+      this.spectatorBaseColors.push(color.clone());
+      this.spectatorMesh!.setColorAt(idx, color);
+
+      dummy.position.y = y + 0.72 * heightScale;
+      dummy.scale.setScalar(0.9 + Math.random() * 0.2);
+      dummy.updateMatrix();
+      this.spectatorHeadMesh!.setMatrixAt(idx, dummy.matrix);
+
+      color.setHex(skinColors[Math.floor(Math.random() * skinColors.length)]);
+      this.spectatorHeadBaseColors.push(color.clone());
+      this.spectatorHeadMesh!.setColorAt(idx, color);
+      idx++;
+    };
+
+    const sideRows = 9;
+    const sideRowGeo = this.track(new THREE.BoxGeometry(2.4, 0.55, length + 18));
+    const endRowGeo = this.track(new THREE.BoxGeometry(width + 18, 0.55, 2.4));
+    const seatMat = this.track(
+      new THREE.MeshStandardMaterial({ color: 0x293d4d, roughness: 0.7, metalness: 0.25 })
+    );
+
+    // Rising side grandstands with a spectator on each seat.
+    for (let row = 0; row < sideRows; row++) {
+      const xOffset = halfW + 5.5 + row * 2.35;
+      const rowY = 1.35 + row * 1.05;
+      for (const side of [-1, 1]) {
+        const rowPlatform = new THREE.Mesh(sideRowGeo, seatMat);
+        rowPlatform.position.set(side * xOffset, rowY, 0);
+        this.group.add(rowPlatform);
+
+        for (let z = -halfL + 3; z <= halfL - 3; z += 1.6) {
+          if (Math.abs(z) < 1.8) continue;
+          addSpectator(
+            side * (xOffset + (Math.random() - 0.5) * 0.45),
+            rowY + 1.0,
+            z + (Math.random() - 0.5) * 0.55,
+            side < 0 ? Math.PI / 2 : -Math.PI / 2
+          );
+        }
+      }
+    }
+
+    // End stands continue the seating bowl behind both goals.
+    for (let row = 0; row < 8; row++) {
+      const zOffset = halfL + 5.5 + row * 2.35;
+      const rowY = 1.35 + row * 1.05;
+      for (const end of [-1, 1]) {
+        const rowPlatform = new THREE.Mesh(endRowGeo, seatMat);
+        rowPlatform.position.set(0, rowY, end * zOffset);
+        this.group.add(rowPlatform);
+
+        for (let x = -halfW + 4; x <= halfW - 4; x += 1.7) {
+          if (Math.abs(x) < 1.8) continue;
+          addSpectator(
+            x + (Math.random() - 0.5) * 0.55,
+            rowY + 1.0,
+            end * (zOffset + (Math.random() - 0.5) * 0.45),
+            end < 0 ? 0 : Math.PI
+          );
         }
       }
     }
 
     this.spectatorCount = idx;
     this.spectatorMesh.count = idx;
+    this.spectatorHeadMesh.count = idx;
     this.spectatorMesh.instanceMatrix.needsUpdate = true;
+    this.spectatorHeadMesh.instanceMatrix.needsUpdate = true;
     if (this.spectatorMesh.instanceColor) this.spectatorMesh.instanceColor.needsUpdate = true;
-    this.group.add(this.spectatorMesh);
+    if (this.spectatorHeadMesh.instanceColor) this.spectatorHeadMesh.instanceColor.needsUpdate = true;
+    this.group.add(this.spectatorMesh, this.spectatorHeadMesh);
 
     // 4 Stadium Floodlight Towers
     const towerGeo = this.track(new THREE.BoxGeometry(3.2, 46, 3.2));
@@ -724,7 +789,7 @@ export class Arena {
   }
 
   public updateVisuals(timeSec: number, isGoalCelebrating: boolean): void {
-    if (!this.spectatorMesh) return;
+    if (!this.spectatorMesh || !this.spectatorHeadMesh) return;
     const pulse = isGoalCelebrating ? 1.5 + Math.sin(timeSec * 18) * 0.5 : 0.85 + Math.sin(timeSec * 3.5) * 0.15;
     const temp = new THREE.Color();
     for (let i = 0; i < this.spectatorCount; i++) {
@@ -732,9 +797,14 @@ export class Arena {
       const wave = isGoalCelebrating ? 0.6 + 0.4 * Math.sin(timeSec * 16 + i * 0.4) : 1.0;
       temp.copy(base).multiplyScalar(pulse * wave);
       this.spectatorMesh.setColorAt(i, temp);
+      temp.copy(this.spectatorHeadBaseColors[i]).multiplyScalar(pulse * wave);
+      this.spectatorHeadMesh.setColorAt(i, temp);
     }
     if (this.spectatorMesh.instanceColor) {
       this.spectatorMesh.instanceColor.needsUpdate = true;
+    }
+    if (this.spectatorHeadMesh.instanceColor) {
+      this.spectatorHeadMesh.instanceColor.needsUpdate = true;
     }
   }
 
