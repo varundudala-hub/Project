@@ -19,6 +19,7 @@ export class CameraController {
   private readonly tmpTargetPos = new THREE.Vector3();
   private readonly tmpTargetLook = new THREE.Vector3();
   private readonly tmpDesiredDir = new THREE.Vector3();
+  private readonly tmpFlatBallDelta = new THREE.Vector3();
 
   constructor(private camera: THREE.PerspectiveCamera, private settings: GameSettings) {}
 
@@ -95,28 +96,40 @@ export class CameraController {
     const height = 4.2 + (this.settings.cameraDistance - 11) * 0.25;
 
     if (this.ballCamEnabled) {
-      // Ball-cam: position behind car along car->ball line
-      this.tmpDesiredDir.subVectors(ballPos, carPos);
-      this.tmpDesiredDir.y = 0;
-      if (this.tmpDesiredDir.lengthSq() < 1.0) {
+      // Ball-cam: follow the ball while keeping the car between the camera and ball.
+      // This is deliberately less responsive than the chase camera so the view
+      // does not whip around when the ball crosses in front of the car.
+      this.tmpFlatBallDelta.subVectors(ballPos, carPos);
+      this.tmpFlatBallDelta.y = 0;
+      if (this.tmpFlatBallDelta.lengthSq() < 1.0) {
         this.tmpDesiredDir.set(carForward.x, 0, carForward.z);
+        if (this.tmpDesiredDir.lengthSq() < 0.05) this.tmpDesiredDir.copy(this.smoothedYawDir);
+        this.tmpDesiredDir.normalize();
+      } else {
+        this.tmpDesiredDir.copy(this.tmpFlatBallDelta).normalize();
       }
-      this.tmpDesiredDir.normalize();
 
-      this.smoothedYawDir.lerp(this.tmpDesiredDir, Math.min(1, 9 * dt)).normalize();
+      this.smoothedYawDir.lerp(this.tmpDesiredDir, Math.min(1, 5.5 * dt)).normalize();
+
+      const ballDistance = this.tmpFlatBallDelta.length();
+      const farBallExtra = THREE.MathUtils.clamp((ballDistance - 18) * 0.055, 0, 2.2);
+      const ballCamDist = dist + farBallExtra;
+      const ballCamHeight =
+        height + 0.8 + THREE.MathUtils.clamp((ballPos.y - carPos.y) * 0.08, -0.5, 2.0);
+
       this.tmpTargetPos
         .copy(carPos)
-        .addScaledVector(this.smoothedYawDir, -dist)
-        .add(new THREE.Vector3(0, height + 0.6, 0));
+        .addScaledVector(this.smoothedYawDir, -ballCamDist)
+        .add(new THREE.Vector3(0, ballCamHeight, 0));
 
-      // Clamp camera inside arena bounds slightly
+      // Keep the camera clear of the arena walls and above the pitch.
       this.tmpTargetPos.y = Math.max(2.0, Math.min(31.5, this.tmpTargetPos.y));
       this.tmpTargetPos.x = THREE.MathUtils.clamp(this.tmpTargetPos.x, -41.5, 41.5);
       this.tmpTargetPos.z = THREE.MathUtils.clamp(this.tmpTargetPos.z, -61.5, 61.5);
 
-      // Look between car and ball so both remain framed nicely
-      this.tmpTargetLook.lerpVectors(carPos, ballPos, 0.65);
-      this.tmpTargetLook.y = Math.max(1.2, this.tmpTargetLook.y);
+      // Rocket-League-style ball cam keeps the ball as the principal aim point.
+      this.tmpTargetLook.copy(ballPos);
+      this.tmpTargetLook.y = THREE.MathUtils.clamp(this.tmpTargetLook.y, 1.2, 28);
     } else {
       // Standard Chase Cam: blend velocity direction (when moving) and car forward
       const flatVelSq = carVel.x * carVel.x + carVel.z * carVel.z;
@@ -145,8 +158,8 @@ export class CameraController {
         .add(new THREE.Vector3(0, 1.4, 0));
     }
 
-    const posLerp = Math.min(1, 11 * dt);
-    const lookLerp = Math.min(1, 14 * dt);
+    const posLerp = Math.min(1, (this.ballCamEnabled ? 8.5 : 11) * dt);
+    const lookLerp = Math.min(1, (this.ballCamEnabled ? 9.5 : 14) * dt);
     this.smoothPos.lerp(this.tmpTargetPos, posLerp);
     this.smoothLook.lerp(this.tmpTargetLook, lookLerp);
 
@@ -161,7 +174,11 @@ export class CameraController {
     this.camera.lookAt(this.smoothLook);
 
     // Dynamic speed FOV widening
-    const targetFov = this.settings.cameraFov + Math.min(12, (carSpeed / 58) * 12);
+    const ballCamFov = this.ballCamEnabled ? 2.5 : 0;
+    const targetFov =
+      this.settings.cameraFov +
+      ballCamFov +
+      Math.min(12, (carSpeed / 58) * 12);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, 7 * dt));
       this.camera.updateProjectionMatrix();
