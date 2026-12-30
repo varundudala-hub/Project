@@ -11,6 +11,7 @@ export class CarController {
   public readonly name: string;
   public readonly team: Team;
   public readonly isPlayer: boolean;
+  public dribbleAssistEnabled: boolean;
 
   public body!: RAPIER.RigidBody;
   public collider!: RAPIER.Collider;
@@ -34,11 +35,23 @@ export class CarController {
   private flipTimer = 0;
   private flipTorqueLocal = new THREE.Vector3();
 
+  // Visual suspension / body roll state
   private customization: CarCustomization;
   private wheelSpinAngle = 0;
   private visualSteerAngle = 0;
+  private visualPitch = 0;
+  private visualRoll = 0;
+  private driftBlend = 0;
+  private lastThrottleInput = 0;
+  private lastSteerInput = 0;
 
-  // Reusable math scratch objects (zero per-frame allocations)
+  // Sub-step interpolation state
+  private prevPos = new THREE.Vector3();
+  private prevQuat = new THREE.Quaternion();
+  private currPos = new THREE.Vector3();
+  private currQuat = new THREE.Quaternion();
+
+  // Reusable scratch objects (zero per-substep allocations)
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpVel = new THREE.Vector3();
@@ -50,6 +63,15 @@ export class CarController {
   private readonly tmpRayDir = new THREE.Vector3();
   private readonly tmpAvgNormal = new THREE.Vector3();
   private readonly tmpExhaustPos = new THREE.Vector3();
+  private readonly tmpWheelRel = new THREE.Vector3();
+  private readonly tmpWheelVel = new THREE.Vector3();
+  private readonly tmpAlignAxis = new THREE.Vector3();
+  private readonly tmpFlatFwd = new THREE.Vector3();
+  private readonly tmpFlatLeft = new THREE.Vector3();
+  private readonly tmpDodgeDir = new THREE.Vector3();
+  private readonly tmpWorldSpin = new THREE.Vector3();
+  private readonly tmpHitNormal = new THREE.Vector3();
+  private readonly tmpUpWorld = new THREE.Vector3(0, 1, 0);
 
   private readonly wheelLocalOrigins: [number, number, number][] = [
     [1.02, -0.05, 1.35],
@@ -73,10 +95,10 @@ export class CarController {
     this.name = name;
     this.team = team;
     this.isPlayer = isPlayer;
+    this.dribbleAssistEnabled = isPlayer;
     this.customization = customization;
 
     this.visuals = buildCarVisuals(customization, team);
-    // Align tire bottom (y = -0.12 in CarMeshFactory) with physics body bottom (body center y = 0.68)
     this.visuals.root.position.y = -0.56;
     this.group.add(this.visuals.root);
     scene.add(this.group);
@@ -85,21 +107,21 @@ export class CarController {
   }
 
   private createPhysicsBody(x: number, y: number, z: number, yaw: number): void {
-    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    const q = new THREE.Quaternion().setFromAxisAngle(this.tmpUpWorld, yaw);
     const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(x, y, z)
       .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
-      .setLinearDamping(0.06)
-      .setAngularDamping(1.8)
+      .setLinearDamping(0.05)
+      .setAngularDamping(1.65)
       .setCcdEnabled(true);
 
     this.body = this.physics.world.createRigidBody(bodyDesc);
 
-    const colDesc = RAPIER.ColliderDesc.cuboid(1.12, 0.48, 2.2)
-      .setTranslation(0, 0.14, 0)
+    const colDesc = RAPIER.ColliderDesc.roundCuboid(1.04, 0.36, 2.04, 0.14)
+      .setTranslation(0, 0.28, 0)
       .setDensity(1.4)
-      .setRestitution(0.25)
-      .setFriction(0.15)
+      .setRestitution(0.0)
+      .setFriction(0.42)
       .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS)
       .setCollisionGroups(
         makeCollisionGroups(
@@ -109,6 +131,10 @@ export class CarController {
       );
 
     this.collider = this.physics.world.createCollider(colDesc, this.body);
+  }
+
+  public isFlipping(): boolean {
+    return this.flipTimer > 0;
   }
 
   public rebuildVisuals(customization: CarCustomization): void {
@@ -121,11 +147,15 @@ export class CarController {
   }
 
   public resetTo(x: number, y: number, z: number, yaw: number, boostAmount = 33): void {
-    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    const q = new THREE.Quaternion().setFromAxisAngle(this.tmpUpWorld, yaw);
     this.body.setTranslation({ x, y, z }, true);
     this.body.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
     this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     this.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    this.prevPos.set(x, y, z);
+    this.currPos.set(x, y, z);
+    this.prevQuat.copy(q);
+    this.currQuat.copy(q);
     this.boost = boostAmount;
     this.isGrounded = false;
     this.isBoosting = false;
@@ -135,7 +165,17 @@ export class CarController {
     this.hasDoubleJump = false;
     this.doubleJumpWindow = 0;
     this.flipTimer = 0;
-    this.syncVisuals(0);
+    this.visualPitch = 0;
+    this.visualRoll = 0;
+    this.driftBlend = 0;
+    this.syncVisuals(0, 1);
+  }
+
+  public capturePrevState(): void {
+    const t = this.body.translation();
+    const r = this.body.rotation();
+    this.prevPos.set(t.x, t.y, t.z);
+    this.prevQuat.set(r.x, r.y, r.z, r.w);
   }
 
   public getPosition(out: THREE.Vector3): THREE.Vector3 {
@@ -172,29 +212,45 @@ export class CarController {
     this.speed = this.tmpVel.length();
     this.forwardSpeed = this.tmpVel.dot(this.tmpForward);
 
-    // 1. 4-Wheel Raycast Suspension
+    // 1. 4-Wheel Raycast Suspension with per-wheel point-velocity damping
     this.tmpRayDir.copy(this.tmpUp).negate();
     this.tmpAvgNormal.set(0, 0, 0);
     let hitCount = 0;
-    const restLength = 0.78;
+    const restLength = 0.85;
     const mass = this.body.mass();
 
     for (let i = 0; i < 4; i++) {
       const [lx, ly, lz] = this.wheelLocalOrigins[i];
-      this.tmpRayOrigin.set(lx, ly, lz).applyQuaternion(this.tmpQuat).add(this.tmpPos);
+      this.tmpWheelRel.set(lx, ly, lz).applyQuaternion(this.tmpQuat);
+      this.tmpRayOrigin.copy(this.tmpPos).add(this.tmpWheelRel);
       const hit = this.physics.castArenaRay(this.tmpRayOrigin, this.tmpRayDir, restLength, this.body);
       if (hit) {
         hitCount++;
-        this.tmpAvgNormal.add(hit.normal as THREE.Vector3);
+        this.tmpHitNormal.set(hit.normal.x, hit.normal.y, hit.normal.z);
+        this.tmpAvgNormal.add(this.tmpHitNormal);
+
+        // Compute true wheel contact velocity: v + w x r
+        this.tmpWheelVel.crossVectors(this.tmpAngVel, this.tmpWheelRel).add(this.tmpVel);
+        const velAlongNormal = this.tmpWheelVel.dot(this.tmpHitNormal);
         const compression = Math.max(0, 1 - hit.timeOfImpact / restLength);
-        const velAlongRay = this.tmpVel.dot(this.tmpUp);
-        const springForce = compression * mass * 68 - velAlongRay * mass * 6.5;
-        const clampedForce = Math.max(0, Math.min(springForce, mass * 90));
+
+        const springForce = compression * mass * 86 - velAlongNormal * mass * 11.5;
+        const clampedForce = Math.max(0, Math.min(springForce, mass * 95));
+        const imp = clampedForce * dt * 0.25;
+        // Apply 75% at center-of-mass for bump-free climbs and 25% at wheel for natural lean
+        this.body.applyImpulse(
+          {
+            x: this.tmpHitNormal.x * imp * 0.75,
+            y: this.tmpHitNormal.y * imp * 0.75,
+            z: this.tmpHitNormal.z * imp * 0.75,
+          },
+          true
+        );
         this.body.applyImpulseAtPoint(
           {
-            x: hit.normal.x * clampedForce * dt * 0.25,
-            y: hit.normal.y * clampedForce * dt * 0.25,
-            z: hit.normal.z * clampedForce * dt * 0.25,
+            x: this.tmpHitNormal.x * imp * 0.25,
+            y: this.tmpHitNormal.y * imp * 0.25,
+            z: this.tmpHitNormal.z * imp * 0.25,
           },
           this.tmpRayOrigin,
           true
@@ -202,11 +258,7 @@ export class CarController {
       }
     }
 
-    const wallContact =
-      hitCount === 1 &&
-      this.tmpAvgNormal.y < this.tmpAvgNormal.length() * 0.85;
-    this.isGrounded =
-      hitCount >= 2 || (hitCount === 1 && this.tmpUp.y > 0.5) || wallContact;
+    this.isGrounded = hitCount >= 2 || (hitCount === 1 && this.tmpUp.y > 0.5);
 
     if (this.isGrounded) {
       this.coyoteTimer = 0;
@@ -224,8 +276,13 @@ export class CarController {
       this.isBoosting = false;
       this.isDrifting = false;
       this.isSupersonic = false;
+      this.lastThrottleInput = 0;
+      this.lastSteerInput = 0;
       return;
     }
+
+    this.lastThrottleInput = input.throttle;
+    this.lastSteerInput = input.steer;
 
     // 2. Boost Consumption & Thrust
     this.isBoosting = input.boost && (this.unlimitedBoost || this.boost > 0.1);
@@ -233,8 +290,8 @@ export class CarController {
       if (!this.unlimitedBoost) {
         this.boost = Math.max(0, this.boost - 33.3 * dt);
       }
-      const boostAccel = this.isGrounded ? 52 : 44;
-      const maxBoostSpeed = 58;
+      const boostAccel = this.isGrounded ? 54 : 46;
+      const maxBoostSpeed = 60;
       if (this.forwardSpeed < maxBoostSpeed || !this.isGrounded) {
         this.body.applyImpulse(
           {
@@ -249,16 +306,18 @@ export class CarController {
 
     this.isSupersonic = this.speed >= 48;
 
-    // 3. Ground Driving, Steering & Powerslide
+    // 3. Ground Driving, Steering & Smooth Powerslide
     this.isDrifting = this.isGrounded && input.drift;
+    const driftTarget = this.isDrifting ? 1 : 0;
+    this.driftBlend += (driftTarget - this.driftBlend) * (1 - Math.exp(-16 * dt));
 
     if (this.isGrounded) {
-      const maxDriveSpeed = this.isBoosting ? 58 : 39;
+      const maxDriveSpeed = this.isBoosting ? 58 : 37;
       if (Math.abs(input.throttle) > 0.05) {
         const reversing = input.throttle < 0;
         const targetDir = reversing ? -1 : 1;
         const opposing = targetDir * this.forwardSpeed < -1.5;
-        const accel = opposing ? 95 : reversing ? 46 : 62;
+        const accel = opposing ? 102 : reversing ? 50 : 70;
 
         if (Math.abs(this.forwardSpeed) < maxDriveSpeed || opposing) {
           this.body.applyImpulse(
@@ -271,20 +330,19 @@ export class CarController {
           );
         }
       } else {
-        // Gentle coasting drag when off throttle
         this.body.applyImpulse(
           {
-            x: -this.tmpForward.x * this.forwardSpeed * 1.4 * mass * dt,
-            y: -this.tmpForward.y * this.forwardSpeed * 1.4 * mass * dt,
-            z: -this.tmpForward.z * this.forwardSpeed * 1.4 * mass * dt,
+            x: -this.tmpForward.x * this.forwardSpeed * 1.45 * mass * dt,
+            y: -this.tmpForward.y * this.forwardSpeed * 1.45 * mass * dt,
+            z: -this.tmpForward.z * this.forwardSpeed * 1.45 * mass * dt,
           },
           true
         );
       }
 
-      // Lateral tire grip (lower during powerslide/drift!)
+      // Smooth lateral tire grip (powerslide blends cleanly between 18.5 and 3.8)
       const lateralSpeed = this.tmpVel.dot(this.tmpLeft);
-      const grip = this.isDrifting ? 4.2 : 17.5;
+      const grip = THREE.MathUtils.lerp(18.5, 3.8, this.driftBlend);
       const latImpulse = -lateralSpeed * Math.min(1, grip * dt) * mass;
       this.body.applyImpulse(
         {
@@ -295,17 +353,17 @@ export class CarController {
         true
       );
 
-      // Speed-dependent steering around surface normal / car up
-      const speedFactor = Math.min(1, Math.abs(this.forwardSpeed) / 9.0);
-      const highSpeedDamp = 1.0 - Math.min(0.42, (this.speed / 60) * 0.42);
+      // Speed-dependent steering around car Up (responsive at dribbling speeds)
+      const speedFactor = Math.min(1, Math.abs(this.forwardSpeed) / 6.5);
+      const highSpeedDamp = 1.0 - Math.min(0.42, (this.speed / 58) * 0.42);
       const steerDir = this.forwardSpeed >= -1.0 ? 1 : -1;
-      const driftTurnBonus = this.isDrifting ? 1.45 : 1.0;
+      const driftTurnBonus = THREE.MathUtils.lerp(1.0, 1.48, this.driftBlend);
       const targetYawRate =
-        input.steer * steerDir * speedFactor * highSpeedDamp * driftTurnBonus * 3.45;
+        input.steer * steerDir * speedFactor * highSpeedDamp * driftTurnBonus * 3.95;
 
-      // Blend angular velocity around car local Up so wall steering works seamlessly
       const currentYawLocal = this.tmpAngVel.dot(this.tmpUp);
-      const yawDelta = (targetYawRate - currentYawLocal) * Math.min(1, 18 * dt);
+      const yawBlend = 1 - Math.exp(-20 * dt);
+      const yawDelta = (targetYawRate - currentYawLocal) * yawBlend;
       this.body.setAngvel(
         {
           x: av.x + this.tmpUp.x * yawDelta,
@@ -315,28 +373,27 @@ export class CarController {
         true
       );
 
-      // Keep car aligned to surface normal when driving up walls/ramps
+      // Smooth surface alignment & wall traction
       if (this.tmpAvgNormal.lengthSq() > 0.5) {
-        const alignAxis = new THREE.Vector3().crossVectors(this.tmpUp, this.tmpAvgNormal);
-        const angleErr = alignAxis.length();
-        if (angleErr > 0.01) {
+        this.tmpAlignAxis.crossVectors(this.tmpUp, this.tmpAvgNormal);
+        if (this.tmpAlignAxis.lengthSq() > 0.0001) {
           this.body.applyTorqueImpulse(
             {
-              x: alignAxis.x * mass * 28 * dt,
-              y: alignAxis.y * mass * 28 * dt,
-              z: alignAxis.z * mass * 28 * dt,
+              x: this.tmpAlignAxis.x * mass * 32 * dt,
+              y: this.tmpAlignAxis.y * mass * 32 * dt,
+              z: this.tmpAlignAxis.z * mass * 32 * dt,
             },
             true
           );
         }
-        // Keep the car pressed to steep surfaces so the suspension can maintain contact.
-        if (this.tmpAvgNormal.y < 0.9) {
-          const adhesion = this.speed > 14 ? 52 : 60;
+        // Wall adhesion downforce when riding curved ramps & vertical walls
+        if (this.tmpAvgNormal.y < 0.92 && this.speed > 11) {
+          const wallSticky = Math.min(34, 16 + this.speed * 0.45);
           this.body.applyImpulse(
             {
-              x: -this.tmpAvgNormal.x * mass * adhesion * dt,
-              y: -this.tmpAvgNormal.y * mass * adhesion * dt,
-              z: -this.tmpAvgNormal.z * mass * adhesion * dt,
+              x: -this.tmpAvgNormal.x * mass * wallSticky * dt,
+              y: -this.tmpAvgNormal.y * mass * wallSticky * dt,
+              z: -this.tmpAvgNormal.z * mass * wallSticky * dt,
             },
             true
           );
@@ -346,24 +403,19 @@ export class CarController {
 
     // 4. Jump, Double Jump, Dodge Flip & Auto-Righting
     if (input.jumpJustPressed) {
-      // Auto-right if upside down on floor
       if (!this.isGrounded && this.tmpUp.y < 0.25 && this.tmpPos.y < 1.8 && this.speed < 8) {
-        this.body.applyImpulse({ x: 0, y: 11 * mass, z: 0 }, true);
+        this.body.applyImpulse({ x: 0, y: 11.5 * mass, z: 0 }, true);
         this.body.applyTorqueImpulse(
           { x: this.tmpForward.x * 16 * mass, y: 0, z: this.tmpForward.z * 16 * mass },
           true
         );
       } else if (this.isGrounded || this.coyoteTimer < 0.14) {
-        // First jump
-        const jumpNormal =
-          this.tmpAvgNormal.lengthSq() > 0.5
-            ? this.tmpAvgNormal
-            : new THREE.Vector3(0, 1, 0);
+        const jumpNormal = this.tmpUp.y > 0.35 ? this.tmpUp : this.tmpUpWorld;
         this.body.applyImpulse(
           {
-            x: jumpNormal.x * 12.2 * mass,
-            y: jumpNormal.y * 12.2 * mass,
-            z: jumpNormal.z * 12.2 * mass,
+            x: jumpNormal.x * 12.4 * mass,
+            y: jumpNormal.y * 12.4 * mass,
+            z: jumpNormal.z * 12.4 * mass,
           },
           true
         );
@@ -376,50 +428,48 @@ export class CarController {
         const dirMag = Math.hypot(input.throttle, input.steer);
 
         if (dirMag > 0.25) {
-          // Dodge Flip!
-          // Cancel downward momentum for crisp mid-air dodge
+          // Cancel downward velocity cleanly on dodge flip
           if (v.y < 0) {
-            this.body.setLinvel({ x: v.x, y: v.y * 0.25, z: v.z }, true);
+            this.body.setLinvel({ x: v.x, y: v.y * 0.12, z: v.z }, true);
           }
 
-          // Compute world XZ dodge direction based on car forward/left
-          const flatFwd = new THREE.Vector3(this.tmpForward.x, 0, this.tmpForward.z).normalize();
-          if (flatFwd.lengthSq() < 0.1) flatFwd.set(0, 0, 1);
-          const flatLeft = new THREE.Vector3(flatFwd.z, 0, -flatFwd.x); //Wait: +Y x +Z = +X -> (0,1,0) x (fx,0,fz) = (fz, 0, -fx)!
-          const dodgeDir = new THREE.Vector3()
-            .addScaledVector(flatFwd, input.throttle)
-            .addScaledVector(flatLeft, input.steer)
+          this.tmpFlatFwd.set(this.tmpForward.x, 0, this.tmpForward.z);
+          if (this.tmpFlatFwd.lengthSq() < 0.05) this.tmpFlatFwd.set(0, 0, 1);
+          this.tmpFlatFwd.normalize();
+          this.tmpFlatLeft.set(this.tmpFlatFwd.z, 0, -this.tmpFlatFwd.x);
+
+          this.tmpDodgeDir
+            .set(0, 0, 0)
+            .addScaledVector(this.tmpFlatFwd, input.throttle)
+            .addScaledVector(this.tmpFlatLeft, input.steer)
             .normalize();
 
           this.body.applyImpulse(
             {
-              x: dodgeDir.x * 18.5 * mass,
-              y: 3.5 * mass,
-              z: dodgeDir.z * 18.5 * mass,
+              x: this.tmpDodgeDir.x * 19.2 * mass,
+              y: 4.0 * mass,
+              z: this.tmpDodgeDir.z * 19.2 * mass,
             },
             true
           );
 
-          // Local flip spin (forward throttle -> pitch forward around +X; left steer -> roll around -Z)
-          this.flipTimer = 0.42;
-          this.flipTorqueLocal.set(input.throttle * 13.5, 0, -input.steer * 14.5);
+          this.flipTimer = 0.38;
+          this.flipTorqueLocal.set(input.throttle * 15.2, 0, -input.steer * 16.0);
           if (this.isPlayer) this.audio.playJump(true);
         } else {
-          // Neutral Double Jump
-          this.body.applyImpulse({ x: 0, y: 12.2 * mass, z: 0 }, true);
+          this.body.applyImpulse({ x: 0, y: 12.4 * mass, z: 0 }, true);
           if (this.isPlayer) this.audio.playJump(true);
         }
       }
     }
 
-    // Variable jump height while holding SPACE briefly
     if (this.jumpHoldTimer > 0 && input.jump) {
       this.jumpHoldTimer -= dt;
       this.body.applyImpulse(
         {
-          x: this.tmpUp.x * 22 * mass * dt,
-          y: this.tmpUp.y * 22 * mass * dt,
-          z: this.tmpUp.z * 22 * mass * dt,
+          x: this.tmpUp.x * 23 * mass * dt,
+          y: this.tmpUp.y * 23 * mass * dt,
+          z: this.tmpUp.z * 23 * mass * dt,
         },
         true
       );
@@ -431,23 +481,23 @@ export class CarController {
     if (!this.isGrounded) {
       if (this.flipTimer > 0) {
         this.flipTimer -= dt;
-        const worldSpin = this.flipTorqueLocal.clone().applyQuaternion(this.tmpQuat);
-        this.body.setAngvel({ x: worldSpin.x, y: worldSpin.y, z: worldSpin.z }, true);
-      } else {
-        // Manual air pitch, yaw, roll
-        const pitchRate = input.pitch * 4.4;
-        const yawRate = input.yaw * 4.2;
-        const rollRate = input.roll * 4.8;
-
-        const targetLocalAng = new THREE.Vector3(pitchRate, yawRate, rollRate).applyQuaternion(
-          this.tmpQuat
+        this.tmpWorldSpin.copy(this.flipTorqueLocal).applyQuaternion(this.tmpQuat);
+        this.body.setAngvel(
+          { x: this.tmpWorldSpin.x, y: this.tmpWorldSpin.y, z: this.tmpWorldSpin.z },
+          true
         );
-        const blend = Math.min(1, 10 * dt);
+      } else {
+        const pitchRate = input.pitch * 4.5;
+        const yawRate = input.yaw * 4.3;
+        const rollRate = input.roll * 5.0;
+
+        this.tmpWorldSpin.set(pitchRate, yawRate, rollRate).applyQuaternion(this.tmpQuat);
+        const blend = 1 - Math.exp(-11 * dt);
         this.body.setAngvel(
           {
-            x: THREE.MathUtils.lerp(av.x, targetLocalAng.x, blend),
-            y: THREE.MathUtils.lerp(av.y, targetLocalAng.y, blend),
-            z: THREE.MathUtils.lerp(av.z, targetLocalAng.z, blend),
+            x: THREE.MathUtils.lerp(av.x, this.tmpWorldSpin.x, blend),
+            y: THREE.MathUtils.lerp(av.y, this.tmpWorldSpin.y, blend),
+            z: THREE.MathUtils.lerp(av.z, this.tmpWorldSpin.z, blend),
           },
           true
         );
@@ -456,7 +506,7 @@ export class CarController {
 
     // 6. Visual Particles (Exhaust, Drift Sparks, Supersonic)
     if (this.isBoosting) {
-      this.tmpExhaustPos.set(0, -0.05, -2.5).applyQuaternion(this.tmpQuat).add(this.tmpPos);
+      this.tmpExhaustPos.set(0, -0.05, -2.55).applyQuaternion(this.tmpQuat).add(this.tmpPos);
       this.particles.emitBoostExhaust(
         this.tmpExhaustPos.x,
         this.tmpExhaustPos.y,
@@ -468,7 +518,7 @@ export class CarController {
       );
     }
 
-    if (this.isDrifting && this.speed > 14 && Math.random() < 0.45) {
+    if (this.isDrifting && this.speed > 13 && Math.random() < 0.5) {
       this.particles.emitDriftSparks(
         this.tmpPos.x,
         this.tmpPos.y - 0.35,
@@ -478,20 +528,40 @@ export class CarController {
       );
     }
 
-    if (this.isSupersonic && Math.random() < 0.5) {
+    if (this.isSupersonic && Math.random() < 0.55) {
       this.particles.emitSupersonicTrail(this.tmpPos.x, this.tmpPos.y, this.tmpPos.z);
     }
 
-    // Animate visual steer angle for wheel mesh
     const targetSteerVis = input.steer * 0.42;
-    this.visualSteerAngle = THREE.MathUtils.lerp(this.visualSteerAngle, targetSteerVis, Math.min(1, 15 * dt));
+    this.visualSteerAngle = THREE.MathUtils.lerp(
+      this.visualSteerAngle,
+      targetSteerVis,
+      1 - Math.exp(-16 * dt)
+    );
   }
 
-  public syncVisuals(dt: number): void {
+  public syncVisuals(dt: number, alpha = 1): void {
     const t = this.body.translation();
     const r = this.body.rotation();
-    this.group.position.set(t.x, t.y, t.z);
-    this.group.quaternion.set(r.x, r.y, r.z, r.w);
+    this.currPos.set(t.x, t.y, t.z);
+    this.currQuat.set(r.x, r.y, r.z, r.w);
+
+    const a = THREE.MathUtils.clamp(alpha, 0, 1);
+    this.group.position.lerpVectors(this.prevPos, this.currPos, a);
+    this.group.quaternion.slerpQuaternions(this.prevQuat, this.currQuat, a);
+
+    // Subtle visual suspension body pitch/roll for weighty arcade feel
+    const targetPitch = this.isGrounded
+      ? -(this.lastThrottleInput * 0.045 + (this.isBoosting ? 0.035 : 0))
+      : 0;
+    const targetRoll = this.isGrounded
+      ? -this.lastSteerInput * Math.min(1, this.speed / 25) * (this.isDrifting ? 0.11 : 0.065)
+      : 0;
+    const bodyLerp = 1 - Math.exp(-12 * dt);
+    this.visualPitch = THREE.MathUtils.lerp(this.visualPitch, targetPitch, bodyLerp);
+    this.visualRoll = THREE.MathUtils.lerp(this.visualRoll, targetRoll, bodyLerp);
+    this.visuals.chassisGroup.rotation.x = this.visualPitch;
+    this.visuals.chassisGroup.rotation.z = this.visualRoll;
 
     // Spin wheels proportionally to forward speed
     this.wheelSpinAngle += (this.forwardSpeed / 0.56) * dt;
@@ -502,10 +572,16 @@ export class CarController {
       pivot.rotation.y = this.visualSteerAngle;
     }
 
-    // Pulse thruster glow when boosting
-    const glowScale = this.isBoosting ? 1.55 + Math.random() * 0.35 : 0.75;
+    // Pulse thruster glow & flame cones when boosting
+    const glowScale = this.isBoosting ? 1.65 + Math.random() * 0.35 : 0.72;
     for (const g of this.visuals.thrusterGlows) {
       g.scale.setScalar(glowScale);
+    }
+    for (const f of this.visuals.thrusterFlames) {
+      f.visible = this.isBoosting;
+      if (this.isBoosting) {
+        f.scale.set(1, 1, 0.85 + Math.random() * 0.65);
+      }
     }
   }
 

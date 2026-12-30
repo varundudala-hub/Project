@@ -188,7 +188,10 @@ export class UIManager {
               <input id="room-code" maxlength="5" autocomplete="off" placeholder="ROOM CODE" />
               <button id="btn-join-room" class="btn btn-primary">JOIN</button>
             </div>
-            <p id="room-status" role="status" aria-live="polite" style="color:var(--text-muted);"></p>
+            <div style="display:flex; gap:10px; align-items:center;">
+              <p id="room-status" role="status" aria-live="polite" style="color:var(--text-muted); flex:1;"></p>
+              <button id="btn-copy-room" class="btn btn-sm hidden">COPY LINK</button>
+            </div>
             <p style="color:var(--text-muted); font-size:0.8rem;">
               Online play needs the multiplayer server running and reachable by both players.
             </p>
@@ -495,6 +498,18 @@ export class UIManager {
       this.actions.onClickSound();
       this.actions.onCreateOnlineRoom();
     };
+    this.q('#btn-copy-room').onclick = async () => {
+      const code = (this.q('#btn-copy-room') as HTMLButtonElement).dataset.roomCode;
+      if (!code) return;
+      const url = new URL(window.location.href);
+      url.searchParams.set('room', code);
+      try {
+        await navigator.clipboard.writeText(url.toString());
+        this.updateNetworkStatus('Invite link copied:', code);
+      } catch {
+        this.updateNetworkStatus(`Share this link: ${url.toString()}`);
+      }
+    };
     this.q('#btn-join-room').onclick = () => {
       this.actions.onClickSound();
       const code = (this.q('#room-code') as HTMLInputElement).value.trim().toUpperCase();
@@ -707,6 +722,16 @@ export class UIManager {
   public updateNetworkStatus(message: string, roomCode = ''): void {
     const status = this.q('#room-status');
     status.textContent = roomCode ? `${message} ROOM CODE: ${roomCode}` : message;
+    const copyButton = this.q('#btn-copy-room') as HTMLButtonElement;
+    copyButton.classList.toggle('hidden', !roomCode);
+    copyButton.dataset.roomCode = roomCode;
+  }
+
+  public openMultiplayerRoom(code = ''): void {
+    this.hideAllScreens();
+    this.multiplayerModalEl.classList.remove('hidden');
+    const input = this.q('#room-code') as HTMLInputElement;
+    input.value = code.toUpperCase();
   }
 
   public showHUD(isTraining: boolean): void {

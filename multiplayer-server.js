@@ -47,6 +47,17 @@ const isValidInput = (input) =>
     (key) => typeof input[key] === 'boolean'
   );
 
+const isValidSnapshot = (state) =>
+  state &&
+  typeof state === 'object' &&
+  state.ball &&
+  typeof state.ball === 'object' &&
+  ['translation', 'rotation', 'linearVelocity', 'angularVelocity'].every(
+    (key) => Array.isArray(state.ball[key]) &&
+      state.ball[key].length === (key === 'rotation' ? 4 : 3) &&
+      state.ball[key].every((value) => typeof value === 'number' && Number.isFinite(value))
+  );
+
 webSocketServer.on('connection', (socket) => {
   socket.on('message', (data) => {
     let message;
@@ -76,7 +87,10 @@ webSocketServer.on('connection', (socket) => {
     }
 
     if (message.type === 'join') {
-      const code = typeof message.code === 'string' ? message.code.toUpperCase() : '';
+      const code =
+        typeof message.code === 'string' && /^[A-Z0-9]{5}$/i.test(message.code)
+          ? message.code.toUpperCase()
+          : '';
       const room = rooms.get(code);
       if (!room || room.guest) {
         send(socket, { type: 'room-error', message: 'Room not found or already full.' });
@@ -100,6 +114,10 @@ webSocketServer.on('connection', (socket) => {
       }
       send(room.host, { type: 'remote-input', input: message.input });
     } else if (message.type === 'snapshot' && socket.roomRole === 'host') {
+      if (!isValidSnapshot(message.state)) {
+        send(socket, { type: 'room-error', message: 'Invalid match snapshot.' });
+        return;
+      }
       send(room.guest, { type: 'snapshot', state: message.state });
     } else if (message.type === 'pause' || message.type === 'resume') {
       send(room.host, { type: message.type });

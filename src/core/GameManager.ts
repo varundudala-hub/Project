@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   AIDifficulty,
   CarBodyId,
@@ -85,6 +89,9 @@ const TRAINING_DRILLS: TrainingDrill[] = [
 export class GameManager {
   private canvas: HTMLCanvasElement;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private scene: THREE.Scene;
   private threeCamera: THREE.PerspectiveCamera;
   private secondCamera: THREE.PerspectiveCamera;
@@ -143,6 +150,7 @@ export class GameManager {
   private readonly tmpCarFwd = new THREE.Vector3();
   private readonly tmpBallPos = new THREE.Vector3();
   private readonly tmpBallVel = new THREE.Vector3();
+  private readonly lastCarBallHitTime = new Map<number, number>();
 
   constructor() {
     const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
@@ -167,7 +175,9 @@ export class GameManager {
     this.renderer.toneMappingExposure = 1.1;
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0x091426, 0.0022);
+    this.scene.fog = new THREE.FogExp2(0x091426, 0.0018);
+
+    this.createStadiumEnvironment();
 
     this.threeCamera = new THREE.PerspectiveCamera(
       this.garageManager.settings.cameraFov,
@@ -188,6 +198,20 @@ export class GameManager {
       this.secondCamera,
       this.garageManager.settings
     );
+
+    // Subtle bloom post-processing for neon arena ribs, goal frames, orbs, and boost flames
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.composer.setSize(window.innerWidth, window.innerHeight);
+    this.composer.addPass(new RenderPass(this.scene, this.threeCamera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      0.42,
+      0.45,
+      0.84
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
 
     this.ui = new UIManager(this.garageManager.customization, this.garageManager.settings, {
       onStartMatch: (mode, diff) => this.startMatch(mode, diff),
@@ -223,6 +247,91 @@ export class GameManager {
     });
   }
 
+  private createStadiumEnvironment(): void {
+    const width = 512;
+    const height = 256;
+    const data = new Float32Array(width * height * 4);
+    const tau = Math.PI * 2;
+
+    for (let y = 0; y < height; y++) {
+      const v = y / height;
+      for (let x = 0; x < width; x++) {
+        const u = x / width;
+        const i = (y * width + x) * 4;
+        let r: number;
+        let g: number;
+        let b: number;
+
+        if (v < 0.46) {
+          const t = v / 0.46;
+          r = 0.012 + t * 0.025;
+          g = 0.018 + t * 0.055;
+          b = 0.045 + t * 0.13;
+        } else if (v < 0.54) {
+          const t = (v - 0.46) / 0.08;
+          r = 0.035 + t * 0.018;
+          g = 0.073 + t * 0.012;
+          b = 0.17 - t * 0.05;
+        } else {
+          const t = (v - 0.54) / 0.46;
+          r = 0.018 + t * 0.018;
+          g = 0.075 - t * 0.025;
+          b = 0.032 + t * 0.012;
+        }
+
+        const roofline = 0.3 + Math.sin(u * tau * 6) * 0.035;
+        const roofLights = Math.sin(u * tau * 12) > -0.15;
+        if (roofLights && Math.abs(v - roofline) < 0.009) {
+          r += 5.5;
+          g += 7.0;
+          b += 9.0;
+        }
+
+        if (Math.abs(v - 0.49) < 0.006) {
+          const teamGlow = Math.sin(u * tau * 2) > 0;
+          r += teamGlow ? 2.6 : 0.18;
+          g += teamGlow ? 0.42 : 0.85;
+          b += teamGlow ? 0.08 : 3.0;
+        }
+
+        const lampPhase = (u * 8) % 1;
+        const lampU = Math.min(lampPhase, 1 - lampPhase);
+        if (lampU < 0.018 && Math.abs(v - 0.43) < 0.025) {
+          const lamp = 1 - lampU / 0.018;
+          r += 9 * lamp;
+          g += 10 * lamp;
+          b += 12 * lamp;
+        }
+
+        data[i] = r;
+        data[i + 1] = g;
+        data[i + 2] = b;
+        data[i + 3] = 1;
+      }
+    }
+
+    const environment = new THREE.DataTexture(
+      data,
+      width,
+      height,
+      THREE.RGBAFormat,
+      THREE.FloatType
+    );
+    environment.mapping = THREE.EquirectangularReflectionMapping;
+    environment.colorSpace = THREE.LinearSRGBColorSpace;
+    environment.minFilter = THREE.LinearFilter;
+    environment.magFilter = THREE.LinearFilter;
+    environment.generateMipmaps = false;
+    environment.needsUpdate = true;
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envRenderTarget = pmrem.fromEquirectangular(environment);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.82;
+    environment.dispose();
+    pmrem.dispose();
+  }
+
   public async init(): Promise<void> {
     await this.physics.init();
 
@@ -232,6 +341,13 @@ export class GameManager {
 
     this.registerPhysicsCollisionEvents();
     this.bindWindowEvents();
+
+    const roomCode = new URLSearchParams(window.location.search).get('room');
+    if (roomCode && /^[A-Z0-9]{5}$/i.test(roomCode)) {
+      const code = roomCode.toUpperCase();
+      this.ui.openMultiplayerRoom(code);
+      this.connectToRoom({ type: 'join', code });
+    }
 
     // Start menu attract mode
     this.cameraController.setMode('menu');
@@ -266,28 +382,40 @@ export class GameManager {
         const otherHandle = h1 === ballHandle ? h2 : h1;
         const hittingCar = this.cars.find((c) => c.collider.handle === otherHandle);
         if (hittingCar) {
+          const nowMs = performance.now();
+          const lastHit = this.lastCarBallHitTime.get(otherHandle) ?? 0;
+          if (nowMs - lastHit < 85) return;
+          this.lastCarBallHitTime.set(otherHandle, nowMs);
+
           this.ball.registerTouch(hittingCar.team, hittingCar.name);
 
-          // Arcade hit pop amplification along car->ball direction
+          // Arcade hit pop amplification blended between car->ball normal and car forward
           hittingCar.getPosition(this.tmpCarPos);
           hittingCar.getVelocity(this.tmpCarVel);
+          hittingCar.getForward(this.tmpCarFwd);
           this.ball.getPosition(this.tmpBallPos);
           this.ball.getVelocity(this.tmpBallVel);
 
           const relSpeed = this.tmpCarVel.distanceTo(this.tmpBallVel);
           const intensity = Math.min(1, relSpeed / 48);
 
-          const hitDir = new THREE.Vector3().subVectors(this.tmpBallPos, this.tmpCarPos).normalize();
-          const bonusPop = 4.5 + intensity * 7.5 + (hittingCar.isBoosting ? 4.0 : 0);
+          const radialDir = new THREE.Vector3().subVectors(this.tmpBallPos, this.tmpCarPos).normalize();
+          const hitDir = radialDir.multiplyScalar(0.65).addScaledVector(this.tmpCarFwd, 0.35).normalize();
+          const hitFactor = Math.max(0, (relSpeed - 9.5) / 34);
+          const flipBonus = hittingCar.isFlipping() ? 5.5 : 0;
+          const bonusPop =
+            hitFactor * 9.5 + (hittingCar.isBoosting ? 3.5 : 0) + flipBonus;
           const ballMass = this.ball.body.mass();
-          this.ball.body.applyImpulse(
-            {
-              x: hitDir.x * bonusPop * ballMass,
-              y: (hitDir.y * bonusPop + 2.2) * ballMass,
-              z: hitDir.z * bonusPop * ballMass,
-            },
-            true
-          );
+          if (bonusPop > 0.25) {
+            this.ball.body.applyImpulse(
+              {
+                x: hitDir.x * bonusPop * ballMass,
+                y: (hitDir.y * bonusPop + hitFactor * 2.2) * ballMass,
+                z: hitDir.z * bonusPop * ballMass,
+              },
+              true
+            );
+          }
 
           const teamHex = hittingCar.team === 'blue' ? 0x1b8cff : 0xff6b1a;
           this.particles.emitBallImpact(
@@ -379,6 +507,7 @@ export class GameManager {
     this.playerCar = null;
     this.localSecondCar = null;
     this.networkRemoteCar = null;
+    this.lastCarBallHitTime.clear();
   }
 
   private makeAICustomization(seed: number): CarCustomization {
@@ -542,6 +671,7 @@ export class GameManager {
       this.particles,
       this.audio
     );
+    this.networkRemoteCar.dribbleAssistEnabled = true;
     this.cars.push(this.networkRemoteCar);
     this.resetKickoffPositions();
     this.snapshotTimer = 0;
@@ -682,6 +812,11 @@ export class GameManager {
       if (!state) continue;
       this.applyBodySnapshot(car.body, state);
       car.boost = state.boost;
+      this.tmpCarVel.set(...state.linearVelocity);
+      car.speed = this.tmpCarVel.length();
+      car.getForward(this.tmpCarFwd);
+      car.forwardSpeed = this.tmpCarVel.dot(this.tmpCarFwd);
+      car.isSupersonic = car.speed >= 48;
     }
     this.applyBodySnapshot(this.ball.body, snapshot.ball);
     const wasEnded = this.scoreManager.phase === 'ended';
@@ -951,6 +1086,8 @@ export class GameManager {
     this.secondCamera.aspect = window.innerWidth / 2 / window.innerHeight;
     this.secondCamera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.composer?.setSize(window.innerWidth, window.innerHeight);
+    this.bloomPass?.setSize(window.innerWidth, window.innerHeight);
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
@@ -1122,119 +1259,125 @@ export class GameManager {
     }
 
     if (phase !== 'paused' && phase !== 'ended') {
-      // Score / timer / countdown state machine
-      this.scoreManager.update(
-        frameDt,
-        (tick) => {
-          this.audio.playCountdown(false);
-          this.ui.showCountdown(String(tick));
-        },
-        () => {
-          this.audio.playCountdown(true);
-          this.ui.showCountdown('GO!');
-          window.setTimeout(() => {
-            if (
-              this.scoreManager.phase === 'playing' ||
-              this.scoreManager.phase === 'overtime'
-            ) {
-              this.ui.clearCenterBanner();
-            }
-          }, 650);
-        },
-        () => this.resetKickoffPositions(),
-        () => {
-          this.audio.updateCarAudio(0, 0, false, false);
-          this.ui.showEndGame(this.scoreManager.stats, this.playerTeam);
-        }
-      );
+      if (this.multiplayerRole !== 'guest') {
+        this.scoreManager.update(
+          frameDt,
+          (tick) => {
+            this.audio.playCountdown(false);
+            this.ui.showCountdown(String(tick));
+          },
+          () => {
+            this.audio.playCountdown(true);
+            this.ui.showCountdown('GO!');
+            window.setTimeout(() => {
+              if (
+                this.scoreManager.phase === 'playing' ||
+                this.scoreManager.phase === 'overtime'
+              ) {
+                this.ui.clearCenterBanner();
+              }
+            }, 650);
+          },
+          () => this.resetKickoffPositions(),
+          () => {
+            this.audio.updateCarAudio(0, 0, false, false);
+            this.ui.showEndGame(this.scoreManager.stats, this.playerTeam);
+          }
+        );
+      }
 
       const controlsEnabled =
         this.scoreManager.phase === 'playing' ||
         this.scoreManager.phase === 'overtime' ||
         this.scoreManager.phase === 'goal_scored';
 
+      if (this.multiplayerRole === 'guest' && this.playerCar) {
+        this.multiplayerClient?.sendInput(this.readPlayerInput());
+      }
+
       let playerInputThisFrame: CarInput | null = null;
-      let playerInputSent = false;
       let secondPlayerInputThisFrame: CarInput | null = null;
       let remoteInputThisFrame: CarInput | null = null;
 
-      // Step fixed-timestep physics
-      this.physics.step(frameDt, (dt) => {
-        if (this.playerCar) {
-          if (!playerInputThisFrame) {
-            playerInputThisFrame = this.readPlayerInput();
-          } else {
-            // Only fire jumpJustPressed on the first substep
-            playerInputThisFrame.jumpJustPressed = false;
-          }
-          this.playerCar.stepPhysics(dt, playerInputThisFrame, controlsEnabled);
-          if (this.multiplayerRole === 'guest' && !playerInputSent) {
-            this.multiplayerClient?.sendInput(playerInputThisFrame);
-            playerInputSent = true;
-          }
-        }
-
-        if (this.localSecondCar) {
-          if (!secondPlayerInputThisFrame) {
-            secondPlayerInputThisFrame = this.readSecondPlayerInput();
-          } else {
-            secondPlayerInputThisFrame.jumpJustPressed = false;
-          }
-          this.localSecondCar.stepPhysics(
-            dt,
-            secondPlayerInputThisFrame,
-            controlsEnabled
-          );
-        }
-
-        if (this.networkRemoteCar) {
-          if (this.multiplayerRole === 'host') {
-            if (!remoteInputThisFrame) {
-              remoteInputThisFrame = {
-                ...this.remoteInput,
-                jumpJustPressed: this.remoteJumpQueued,
-              };
-              this.remoteJumpQueued = false;
-            } else {
-              remoteInputThisFrame.jumpJustPressed = false;
+      // The host owns match physics; guests only send inputs and render snapshots.
+      if (this.multiplayerRole !== 'guest') {
+        this.physics.step(
+          frameDt,
+          (dt) => {
+            if (this.playerCar) {
+              if (!playerInputThisFrame) {
+                playerInputThisFrame = this.readPlayerInput();
+              } else {
+                playerInputThisFrame.jumpJustPressed = false;
+              }
+              this.playerCar.stepPhysics(dt, playerInputThisFrame, controlsEnabled);
             }
-            this.networkRemoteCar.stepPhysics(dt, remoteInputThisFrame, controlsEnabled);
-          } else {
-            this.networkRemoteCar.stepPhysics(dt, this.neutralInput(), false);
+
+            if (this.localSecondCar) {
+              if (!secondPlayerInputThisFrame) {
+                secondPlayerInputThisFrame = this.readSecondPlayerInput();
+              } else {
+                secondPlayerInputThisFrame.jumpJustPressed = false;
+              }
+              this.localSecondCar.stepPhysics(dt, secondPlayerInputThisFrame, controlsEnabled);
+            }
+
+            if (this.networkRemoteCar) {
+              if (!remoteInputThisFrame) {
+                remoteInputThisFrame = {
+                  ...this.remoteInput,
+                  jumpJustPressed: this.remoteJumpQueued,
+                };
+                this.remoteJumpQueued = false;
+              } else {
+                remoteInputThisFrame.jumpJustPressed = false;
+              }
+              this.networkRemoteCar.stepPhysics(dt, remoteInputThisFrame, controlsEnabled);
+            }
+
+            for (const ai of this.aiControllers) {
+              const aiIn = ai.computeInput(dt, this.ball, this.cars);
+              ai.car.stepPhysics(dt, aiIn, controlsEnabled);
+            }
+
+            this.ball.stepPhysics(dt);
+            this.ball.applyDribbleAssist(dt, this.cars);
+            this.checkGoalLineFallback();
+          },
+          () => {
+            for (const car of this.cars) {
+              car.capturePrevState();
+            }
+            this.ball.capturePrevState();
           }
-        }
-
-        for (const ai of this.aiControllers) {
-          const aiIn = ai.computeInput(dt, this.ball, this.cars);
-          ai.car.stepPhysics(dt, aiIn, controlsEnabled);
-        }
-
-        this.ball.stepPhysics(dt);
-        this.checkGoalLineFallback();
-      });
-
-      // Sync visual meshes & boost pads
-      for (const car of this.cars) {
-        car.syncVisuals(frameDt);
+        );
       }
-      this.ball.syncVisuals();
-      this.boostManager.update(frameDt, this.elapsedSec, this.cars);
+
+      // Sync visual meshes using sub-step interpolation for silky-smooth rendering
+      const alpha = this.multiplayerRole === 'guest' ? 1 : this.physics.getAlpha();
+      for (const car of this.cars) {
+        car.syncVisuals(frameDt, alpha);
+      }
+      this.ball.syncVisuals(alpha);
+      if (this.multiplayerRole !== 'guest') {
+        this.boostManager.update(frameDt, this.elapsedSec, this.cars);
+      }
       this.particles.update(frameDt);
       this.arena.updateVisuals(this.elapsedSec, this.scoreManager.phase === 'goal_scored');
       if (this.multiplayerRole === 'host') {
         this.snapshotTimer += frameDt;
-        if (this.snapshotTimer >= 1 / 30) {
-          this.snapshotTimer = 0;
+        if (this.snapshotTimer >= 1 / 60) {
+          this.snapshotTimer %= 1 / 60;
           this.sendNetworkSnapshot();
         }
       }
 
-      // Camera & Audio & HUD updates
+      // Camera & Audio & HUD updates using interpolated visual positions
       if (this.playerCar) {
-        this.playerCar.getPosition(this.tmpCarPos);
+        this.tmpCarPos.copy(this.playerCar.group.position);
         this.playerCar.getVelocity(this.tmpCarVel);
-        this.playerCar.getForward(this.tmpCarFwd);
-        this.ball.getPosition(this.tmpBallPos);
+        this.tmpCarFwd.set(0, 0, 1).applyQuaternion(this.playerCar.group.quaternion).normalize();
+        this.tmpBallPos.copy(this.ball.mesh.position);
 
         this.cameraController.update(
           frameDt,
@@ -1246,9 +1389,12 @@ export class GameManager {
         );
 
         if (this.localSecondCar) {
-          this.localSecondCar.getPosition(this.tmpCarPos);
+          this.tmpCarPos.copy(this.localSecondCar.group.position);
           this.localSecondCar.getVelocity(this.tmpCarVel);
-          this.localSecondCar.getForward(this.tmpCarFwd);
+          this.tmpCarFwd
+            .set(0, 0, 1)
+            .applyQuaternion(this.localSecondCar.group.quaternion)
+            .normalize();
           this.secondCameraController.update(
             frameDt,
             this.tmpCarPos,
@@ -1286,7 +1432,11 @@ export class GameManager {
 
   private renderScene(): void {
     if (!this.localSecondCar) {
-      this.renderer.render(this.scene, this.threeCamera);
+      if (this.composer && this.garageManager.settings.quality === 'high') {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.threeCamera);
+      }
       return;
     }
 
@@ -1324,6 +1474,8 @@ export class GameManager {
     this.particles.dispose();
     this.physics.dispose();
     this.audio.dispose();
+    this.composer?.dispose();
+    this.envRenderTarget?.dispose();
     this.renderer.dispose();
   }
 }

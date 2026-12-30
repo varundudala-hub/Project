@@ -16,20 +16,20 @@ interface DifficultyProfile {
 
 const PROFILES: Record<AIDifficulty, DifficultyProfile> = {
   easy: {
-    maxThrottle: 0.72,
-    boostThreshold: 0.92,
-    predictionSec: 0.12,
-    jumpChance: 0.12,
-    reactionSmoothing: 0.65,
-    accuracyError: 3.4,
+    maxThrottle: 0.64,
+    boostThreshold: 0.94,
+    predictionSec: 0.1,
+    jumpChance: 0.08,
+    reactionSmoothing: 0.58,
+    accuracyError: 4.2,
   },
   medium: {
-    maxThrottle: 0.92,
-    boostThreshold: 0.55,
-    predictionSec: 0.35,
-    jumpChance: 0.45,
-    reactionSmoothing: 0.85,
-    accuracyError: 1.4,
+    maxThrottle: 0.84,
+    boostThreshold: 0.65,
+    predictionSec: 0.32,
+    jumpChance: 0.36,
+    reactionSmoothing: 0.8,
+    accuracyError: 1.8,
   },
   hard: {
     maxThrottle: 1.0,

@@ -10,6 +10,7 @@ export class CameraController {
   private smoothPos = new THREE.Vector3(0, 12, -26);
   private smoothLook = new THREE.Vector3(0, 2, 0);
   private smoothedYawDir = new THREE.Vector3(0, 0, 1);
+  private ballCamBlend = 0; // 0 = chase, 1 = ball cam
   private shakeIntensity = 0;
   private menuAngle = 0;
   private garageOrbitYaw = 0.65;
@@ -18,8 +19,11 @@ export class CameraController {
   // Scratch vectors (zero per-frame allocations)
   private readonly tmpTargetPos = new THREE.Vector3();
   private readonly tmpTargetLook = new THREE.Vector3();
+  private readonly tmpChaseDir = new THREE.Vector3();
+  private readonly tmpBallDir = new THREE.Vector3();
   private readonly tmpDesiredDir = new THREE.Vector3();
-  private readonly tmpFlatBallDelta = new THREE.Vector3();
+  private readonly tmpChaseLook = new THREE.Vector3();
+  private readonly tmpBallLook = new THREE.Vector3();
 
   constructor(private camera: THREE.PerspectiveCamera, private settings: GameSettings) {}
 
@@ -37,7 +41,7 @@ export class CameraController {
 
   public addShake(amount: number): void {
     if (!this.settings.cameraShake) return;
-    this.shakeIntensity = Math.min(1.8, this.shakeIntensity + amount);
+    this.shakeIntensity = Math.min(1.6, this.shakeIntensity + amount);
   }
 
   public adjustGarageOrbit(deltaYaw: number, deltaPitch: number): void {
@@ -50,10 +54,19 @@ export class CameraController {
     if (flatFwd.lengthSq() < 0.01) flatFwd.set(0, 0, 1);
     flatFwd.normalize();
     this.smoothedYawDir.copy(flatFwd);
+    this.ballCamBlend = this.ballCamEnabled ? 1 : 0;
 
     const dist = this.settings.cameraDistance;
-    this.smoothPos.copy(carPos).addScaledVector(flatFwd, -dist).add(new THREE.Vector3(0, 4.4, 0));
-    this.smoothLook.copy(carPos).addScaledVector(flatFwd, 10).add(new THREE.Vector3(0, 1.5, 0));
+    this.smoothPos.set(
+      carPos.x - flatFwd.x * dist,
+      carPos.y + 4.4,
+      carPos.z - flatFwd.z * dist
+    );
+    this.smoothLook.set(
+      carPos.x + flatFwd.x * 10,
+      carPos.y + 1.5,
+      carPos.z + flatFwd.z * 10
+    );
     this.camera.position.copy(this.smoothPos);
     this.camera.lookAt(this.smoothLook);
   }
@@ -75,7 +88,8 @@ export class CameraController {
         Math.cos(this.menuAngle) * radius * 1.25
       );
       this.camera.lookAt(0, 4, 0);
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 60, Math.min(1, 5 * dt));
+      const fovLerp = 1 - Math.exp(-5 * dt);
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 60, fovLerp);
       this.camera.updateProjectionMatrix();
       return;
     }
@@ -85,85 +99,65 @@ export class CameraController {
       const cx = carPos.x + Math.sin(this.garageOrbitYaw) * Math.cos(this.garageOrbitPitch) * dist;
       const cy = carPos.y + Math.sin(this.garageOrbitPitch) * dist + 0.9;
       const cz = carPos.z + Math.cos(this.garageOrbitYaw) * Math.cos(this.garageOrbitPitch) * dist;
-      this.camera.position.lerp(this.tmpTargetPos.set(cx, cy, cz), Math.min(1, 10 * dt));
+      this.camera.position.lerp(this.tmpTargetPos.set(cx, cy, cz), 1 - Math.exp(-10 * dt));
       this.camera.lookAt(carPos.x, carPos.y + 0.65, carPos.z);
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 46, Math.min(1, 6 * dt));
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 46, 1 - Math.exp(-6 * dt));
       this.camera.updateProjectionMatrix();
       return;
     }
 
-    const dist = this.settings.cameraDistance + Math.min(2.6, (carSpeed / 58) * 2.6);
-    const height = 4.2 + (this.settings.cameraDistance - 11) * 0.25;
+    // Smoothly blend between Chase Cam (0) and Ball Cam (1)
+    const targetBlend = this.ballCamEnabled ? 1 : 0;
+    this.ballCamBlend += (targetBlend - this.ballCamBlend) * (1 - Math.exp(-11 * dt));
 
-    if (this.ballCamEnabled) {
-      // Ball-cam: follow the ball while keeping the car between the camera and ball.
-      // This is deliberately less responsive than the chase camera so the view
-      // does not whip around when the ball crosses in front of the car.
-      this.tmpFlatBallDelta.subVectors(ballPos, carPos);
-      this.tmpFlatBallDelta.y = 0;
-      if (this.tmpFlatBallDelta.lengthSq() < 1.0) {
-        this.tmpDesiredDir.set(carForward.x, 0, carForward.z);
-        if (this.tmpDesiredDir.lengthSq() < 0.05) this.tmpDesiredDir.copy(this.smoothedYawDir);
-        this.tmpDesiredDir.normalize();
-      } else {
-        this.tmpDesiredDir.copy(this.tmpFlatBallDelta).normalize();
-      }
+    const baseDist = this.settings.cameraDistance + Math.min(2.6, (carSpeed / 58) * 2.6);
+    const height = 4.2 + (this.settings.cameraDistance - 11) * 0.25 + this.ballCamBlend * 0.55;
 
-      this.smoothedYawDir.lerp(this.tmpDesiredDir, Math.min(1, 5.5 * dt)).normalize();
-
-      const ballDistance = this.tmpFlatBallDelta.length();
-      const farBallExtra = THREE.MathUtils.clamp((ballDistance - 18) * 0.055, 0, 2.2);
-      const ballCamDist = dist + farBallExtra;
-      const ballCamHeight =
-        height + 0.8 + THREE.MathUtils.clamp((ballPos.y - carPos.y) * 0.08, -0.5, 2.0);
-
-      this.tmpTargetPos
-        .copy(carPos)
-        .addScaledVector(this.smoothedYawDir, -ballCamDist)
-        .add(new THREE.Vector3(0, ballCamHeight, 0));
-
-      // Keep the camera clear of the arena walls and above the pitch.
-      this.tmpTargetPos.y = Math.max(2.0, Math.min(31.5, this.tmpTargetPos.y));
-      this.tmpTargetPos.x = THREE.MathUtils.clamp(this.tmpTargetPos.x, -41.5, 41.5);
-      this.tmpTargetPos.z = THREE.MathUtils.clamp(this.tmpTargetPos.z, -61.5, 61.5);
-
-      // Rocket-League-style ball cam keeps the ball as the principal aim point.
-      this.tmpTargetLook.copy(ballPos);
-      this.tmpTargetLook.y = THREE.MathUtils.clamp(this.tmpTargetLook.y, 1.2, 28);
+    // Chase direction
+    const flatVelSq = carVel.x * carVel.x + carVel.z * carVel.z;
+    if (flatVelSq > 25) {
+      this.tmpChaseDir.set(carVel.x, 0, carVel.z).normalize();
     } else {
-      // Standard Chase Cam: blend velocity direction (when moving) and car forward
-      const flatVelSq = carVel.x * carVel.x + carVel.z * carVel.z;
-      if (flatVelSq > 25) {
-        this.tmpDesiredDir.set(carVel.x, 0, carVel.z).normalize();
-      } else {
-        this.tmpDesiredDir.set(carForward.x, 0, carForward.z);
-        if (this.tmpDesiredDir.lengthSq() < 0.05) this.tmpDesiredDir.copy(this.smoothedYawDir);
-        else this.tmpDesiredDir.normalize();
-      }
-
-      this.smoothedYawDir.lerp(this.tmpDesiredDir, Math.min(1, 7.5 * dt)).normalize();
-
-      this.tmpTargetPos
-        .copy(carPos)
-        .addScaledVector(this.smoothedYawDir, -dist)
-        .add(new THREE.Vector3(0, height, 0));
-      this.tmpTargetPos.y = Math.max(2.0, Math.min(31.5, this.tmpTargetPos.y));
-      this.tmpTargetPos.x = THREE.MathUtils.clamp(this.tmpTargetPos.x, -41.5, 41.5);
-      this.tmpTargetPos.z = THREE.MathUtils.clamp(this.tmpTargetPos.z, -61.5, 61.5);
-
-      // Slightly bias look toward ball if ball is nearby in front, otherwise look ahead of car
-      this.tmpTargetLook
-        .copy(carPos)
-        .addScaledVector(this.smoothedYawDir, 11)
-        .add(new THREE.Vector3(0, 1.4, 0));
+      this.tmpChaseDir.set(carForward.x, 0, carForward.z);
+      if (this.tmpChaseDir.lengthSq() < 0.05) this.tmpChaseDir.copy(this.smoothedYawDir);
+      else this.tmpChaseDir.normalize();
     }
 
-    const posLerp = Math.min(1, (this.ballCamEnabled ? 8.5 : 11) * dt);
-    const lookLerp = Math.min(1, (this.ballCamEnabled ? 9.5 : 14) * dt);
+    // Ball-cam direction
+    this.tmpBallDir.subVectors(ballPos, carPos);
+    this.tmpBallDir.y = 0;
+    const ballDistance = this.tmpBallDir.length();
+    if (ballDistance < 2.0) {
+      this.tmpBallDir.copy(this.tmpChaseDir);
+    } else {
+      this.tmpBallDir.normalize();
+    }
+
+    this.tmpDesiredDir.lerpVectors(this.tmpChaseDir, this.tmpBallDir, this.ballCamBlend).normalize();
+    this.smoothedYawDir.lerp(this.tmpDesiredDir, 1 - Math.exp(-13 * dt)).normalize();
+    const ballCamPullback = this.ballCamBlend * THREE.MathUtils.clamp((ballDistance - 16) * 0.11, 0, 4.5);
+    const dist = baseDist + ballCamPullback;
+
+    this.tmpTargetPos.set(
+      THREE.MathUtils.clamp(carPos.x - this.smoothedYawDir.x * dist, -41.5, 41.5),
+      Math.max(2.0, Math.min(31.5, carPos.y + height)),
+      THREE.MathUtils.clamp(carPos.z - this.smoothedYawDir.z * dist, -61.5, 61.5)
+    );
+
+    this.tmpChaseLook.set(
+      carPos.x + this.smoothedYawDir.x * 11,
+      carPos.y + 1.4,
+      carPos.z + this.smoothedYawDir.z * 11
+    );
+    this.tmpBallLook.lerpVectors(carPos, ballPos, 0.84);
+    this.tmpBallLook.y = Math.max(1.2, this.tmpBallLook.y);
+    this.tmpTargetLook.lerpVectors(this.tmpChaseLook, this.tmpBallLook, this.ballCamBlend);
+
+    const posLerp = 1 - Math.exp(-14 * dt);
+    const lookLerp = 1 - Math.exp(-17 * dt);
     this.smoothPos.lerp(this.tmpTargetPos, posLerp);
     this.smoothLook.lerp(this.tmpTargetLook, lookLerp);
 
-    // Apply subtle impact camera shake
     this.camera.position.copy(this.smoothPos);
     if (this.shakeIntensity > 0.01) {
       this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
@@ -174,13 +168,9 @@ export class CameraController {
     this.camera.lookAt(this.smoothLook);
 
     // Dynamic speed FOV widening
-    const ballCamFov = this.ballCamEnabled ? 2.5 : 0;
-    const targetFov =
-      this.settings.cameraFov +
-      ballCamFov +
-      Math.min(12, (carSpeed / 58) * 12);
+    const targetFov = this.settings.cameraFov + Math.min(13, (carSpeed / 60) * 13);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, 7 * dt));
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-8 * dt));
       this.camera.updateProjectionMatrix();
     }
   }

@@ -7,7 +7,7 @@ export const ARENA_DIMS: ArenaDimensions = {
   length: 128,
   width: 88,
   height: 34,
-  cornerRadius: 14,
+  cornerRadius: 10,
   goalWidth: 22,
   goalHeight: 9.0,
   goalDepth: 9.5,
@@ -20,13 +20,18 @@ export class Arena {
   public orangeGoalSensorHandle = -1;
 
   private spectatorMesh: THREE.InstancedMesh | null = null;
-  private spectatorHeadMesh: THREE.InstancedMesh | null = null;
   private spectatorCount = 0;
   private spectatorBaseColors: THREE.Color[] = [];
-  private spectatorHeadBaseColors: THREE.Color[] = [];
-  private floodLights: THREE.PointLight[] = [];
+  private spectatorBasePositions: THREE.Vector3[] = [];
+  private spectatorPhases: number[] = [];
+  private readonly spectatorDummy = new THREE.Object3D();
+  private blueGoalLight!: THREE.PointLight;
+  private orangeGoalLight!: THREE.PointLight;
+  private ledBannerMatBlue!: THREE.MeshBasicMaterial;
+  private ledBannerMatOrange!: THREE.MeshBasicMaterial;
   private goalFrameBlueMat!: THREE.MeshStandardMaterial;
   private goalFrameOrangeMat!: THREE.MeshStandardMaterial;
+  private jumbotronRing!: THREE.Mesh;
   private disposables: Array<{ dispose: () => void }> = [];
 
   constructor(scene: THREE.Scene, private physics: PhysicsManager) {
@@ -40,81 +45,126 @@ export class Arena {
     return item;
   }
 
-  private createPitchTexture(): THREE.CanvasTexture {
+  private createPitchTextures(): {
+    map: THREE.CanvasTexture;
+    roughnessMap: THREE.CanvasTexture;
+  } {
     const canvas = document.createElement('canvas');
     canvas.width = 1024;
     canvas.height = 1536;
     const ctx = canvas.getContext('2d')!;
 
-    // Natural turf gradient
     const bgGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    bgGrad.addColorStop(0, '#286b38');
-    bgGrad.addColorStop(0.5, '#347b3d');
-    bgGrad.addColorStop(1, '#286b38');
+    bgGrad.addColorStop(0, '#091b33');
+    bgGrad.addColorStop(0.5, '#0c2338');
+    bgGrad.addColorStop(1, '#261410');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    // Mowing stripes
-    const stripes = 12;
+    const stripes = 14;
     const stripeH = canvas.height / stripes;
     for (let i = 0; i < stripes; i++) {
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(190,230,150,0.08)' : 'rgba(0,35,12,0.11)';
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.038)' : 'rgba(0,0,0,0.08)';
       ctx.fillRect(0, i * stripeH, canvas.width, stripeH);
     }
 
-    // Field border lines
+    ctx.strokeStyle = 'rgba(36, 240, 255, 0.065)';
+    ctx.lineWidth = 1.5;
+    const step = 48;
+    for (let y = 0; y <= canvas.height; y += step) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(canvas.width, y);
+      ctx.stroke();
+    }
+    for (let x = 0; x <= canvas.width; x += step) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, canvas.height);
+      ctx.stroke();
+    }
+
     const padX = 36;
-    const padY = 24;
+    const padY = 26;
     const fw = canvas.width - padX * 2;
     const fh = canvas.height - padY * 2;
 
-    ctx.strokeStyle = 'rgba(245, 250, 239, 0.86)';
-    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(235, 248, 255, 0.78)';
+    ctx.lineWidth = 6;
     ctx.strokeRect(padX, padY, fw, fh);
 
-    // Halfway line
     ctx.beginPath();
     ctx.moveTo(padX, canvas.height / 2);
     ctx.lineTo(canvas.width - padX, canvas.height / 2);
     ctx.stroke();
 
-    // Center circle & dot
+    const cx = canvas.width / 2;
+    const cy = canvas.height / 2;
     ctx.beginPath();
-    ctx.arc(canvas.width / 2, canvas.height / 2, 130, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(245, 250, 239, 0.86)';
+    ctx.arc(cx, cy, 134, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(36, 240, 255, 0.055)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(36, 240, 255, 0.75)';
     ctx.lineWidth = 7;
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(canvas.width / 2, canvas.height / 2, 14, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(245, 250, 239, 0.9)';
+    ctx.arc(cx, cy, 78, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 36);
+    ctx.lineTo(cx + 30, cy);
+    ctx.lineTo(cx, cy + 36);
+    ctx.lineTo(cx - 30, cy);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(36, 240, 255, 0.35)';
     ctx.fill();
+    ctx.strokeStyle = '#24f0ff';
+    ctx.lineWidth = 3;
+    ctx.stroke();
 
-    // Blue penalty box (top = -Z)
-    ctx.strokeStyle = 'rgba(245, 250, 239, 0.86)';
+    ctx.strokeStyle = 'rgba(38, 155, 255, 0.88)';
     ctx.lineWidth = 6;
-    ctx.strokeRect(canvas.width / 2 - 210, padY, 420, 195);
+    ctx.strokeRect(cx - 210, padY, 420, 196);
     ctx.beginPath();
-    ctx.arc(canvas.width / 2, padY + 195, 95, 0, Math.PI);
+    ctx.arc(cx, padY + 196, 95, 0, Math.PI);
     ctx.stroke();
 
-    // Orange penalty box (bottom = +Z)
-    ctx.strokeStyle = 'rgba(245, 250, 239, 0.86)';
-    ctx.strokeRect(canvas.width / 2 - 210, canvas.height - padY - 195, 420, 195);
+    ctx.strokeStyle = 'rgba(255, 118, 36, 0.88)';
+    ctx.strokeRect(cx - 210, canvas.height - padY - 196, 420, 196);
     ctx.beginPath();
-    ctx.arc(canvas.width / 2, canvas.height - padY - 195, 95, Math.PI, Math.PI * 2);
+    ctx.arc(cx, canvas.height - padY - 196, 95, Math.PI, Math.PI * 2);
     ctx.stroke();
 
-    // Team accent side bars
-    ctx.fillStyle = 'rgba(27, 140, 255, 0.32)';
+    ctx.fillStyle = 'rgba(27, 140, 255, 0.36)';
     ctx.fillRect(0, 0, canvas.width, padY);
-    ctx.fillStyle = 'rgba(255, 107, 26, 0.32)';
+    ctx.fillStyle = 'rgba(255, 107, 26, 0.36)';
     ctx.fillRect(0, canvas.height - padY, canvas.width, padY);
 
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.anisotropy = 8;
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return this.track(tex);
+    const map = new THREE.CanvasTexture(canvas);
+    map.anisotropy = 8;
+    map.colorSpace = THREE.SRGBColorSpace;
+
+    const rCanvas = document.createElement('canvas');
+    rCanvas.width = 512;
+    rCanvas.height = 768;
+    const rCtx = rCanvas.getContext('2d')!;
+    rCtx.fillStyle = '#9a9a9a';
+    rCtx.fillRect(0, 0, 512, 768);
+    rCtx.strokeStyle = '#383838';
+    rCtx.lineWidth = 4;
+    rCtx.strokeRect(18, 13, 476, 742);
+    rCtx.beginPath();
+    rCtx.arc(256, 384, 67, 0, Math.PI * 2);
+    rCtx.stroke();
+
+    const roughnessMap = new THREE.CanvasTexture(rCanvas);
+    roughnessMap.anisotropy = 4;
+
+    return { map: this.track(map), roughnessMap: this.track(roughnessMap) };
   }
 
   private createWallHexTexture(): THREE.CanvasTexture {
@@ -124,8 +174,8 @@ export class Arena {
     const ctx = canvas.getContext('2d')!;
     ctx.clearRect(0, 0, 256, 256);
 
-    ctx.strokeStyle = 'rgba(80, 210, 255, 0.34)';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(92, 224, 255, 0.34)';
+    ctx.lineWidth = 2.0;
     const r = 32;
     const dx = r * 1.5;
     const dy = r * Math.sqrt(3);
@@ -154,21 +204,110 @@ export class Arena {
     return this.track(tex);
   }
 
+  /**
+   * Builds a clean 45-degree bevel apron along any straight wall segment whose
+   * inward floor-normal is (nx, nz), starting at wall midpoint (wx, wz).
+   * Top surface runs seamlessly from (inward=3m, y=0) up to (inward=0m, y=3m).
+   */
+  private getPerimeterSegments(): Array<{
+    wx: number;
+    wz: number;
+    nx: number;
+    nz: number;
+    span: number;
+    teamSide: Team | 'split';
+  }> {
+    const { length, width, cornerRadius, goalWidth } = this.dims;
+    const halfL = length / 2; // 64
+    const halfW = width / 2;  // 44
+    const sideSpan = length - cornerRadius * 2; // 108
+    const cornerDiag = Math.hypot(cornerRadius, cornerRadius); // 14.142
+    const wingSpan = halfW - cornerRadius - goalWidth / 2; // 44 - 10 - 11 = 23
+    const wingMidX = goalWidth / 2 + wingSpan / 2; // 11 + 11.5 = 22.5
+
+    return [
+      // Left & Right sidewalls
+      { wx: -halfW, wz: 0, nx: 1, nz: 0, span: sideSpan, teamSide: 'split' },
+      { wx: halfW, wz: 0, nx: -1, nz: 0, span: sideSpan, teamSide: 'split' },
+      // 4 Diagonal corner walls
+      {
+        wx: -halfW + cornerRadius / 2,
+        wz: -halfL + cornerRadius / 2,
+        nx: Math.SQRT1_2,
+        nz: Math.SQRT1_2,
+        span: cornerDiag,
+        teamSide: 'blue',
+      },
+      {
+        wx: halfW - cornerRadius / 2,
+        wz: -halfL + cornerRadius / 2,
+        nx: -Math.SQRT1_2,
+        nz: Math.SQRT1_2,
+        span: cornerDiag,
+        teamSide: 'blue',
+      },
+      {
+        wx: -halfW + cornerRadius / 2,
+        wz: halfL - cornerRadius / 2,
+        nx: Math.SQRT1_2,
+        nz: -Math.SQRT1_2,
+        span: cornerDiag,
+        teamSide: 'orange',
+      },
+      {
+        wx: halfW - cornerRadius / 2,
+        wz: halfL - cornerRadius / 2,
+        nx: -Math.SQRT1_2,
+        nz: -Math.SQRT1_2,
+        span: cornerDiag,
+        teamSide: 'orange',
+      },
+      // 4 End-wall wings beside the Blue and Orange goals
+      { wx: -wingMidX, wz: -halfL, nx: 0, nz: 1, span: wingSpan, teamSide: 'blue' },
+      { wx: wingMidX, wz: -halfL, nx: 0, nz: 1, span: wingSpan, teamSide: 'blue' },
+      { wx: -wingMidX, wz: halfL, nx: 0, nz: -1, span: wingSpan, teamSide: 'orange' },
+      { wx: wingMidX, wz: halfL, nx: 0, nz: -1, span: wingSpan, teamSide: 'orange' },
+    ];
+  }
+
+  private orientFromInwardNormal(
+    nx: number,
+    nz: number,
+    tiltUpRad = 0
+  ): THREE.Quaternion {
+    // Basis: local +X = inward normal (nx, 0, nz), local +Y = (0, 1, 0), local +Z = X cross Y = (-nz, 0, nx)
+    const basis = new THREE.Matrix4().makeBasis(
+      new THREE.Vector3(nx, 0, nz),
+      new THREE.Vector3(0, 1, 0),
+      new THREE.Vector3(-nz, 0, nx)
+    );
+    const qBase = new THREE.Quaternion().setFromRotationMatrix(basis);
+    if (tiltUpRad !== 0) {
+      // Rotate around local +Z so local +Y tilts toward local +X (inward) and local +X tilts downward
+      const qTilt = new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 0, 1),
+        -tiltUpRad
+      );
+      qBase.multiply(qTilt);
+    }
+    return qBase;
+  }
+
   private buildVisuals(): void {
-    const { length, width, height, goalWidth, goalHeight, goalDepth } = this.dims;
+    const { length, width, height, cornerRadius, goalWidth, goalHeight, goalDepth } = this.dims;
     const halfL = length / 2;
     const halfW = width / 2;
 
-    // 1. Skybox Atmosphere Dome
-    const skyGeo = this.track(new THREE.SphereGeometry(320, 32, 20));
+    // 1. Atmospheric Night-Arena Skybox Shader
+    const skyGeo = this.track(new THREE.SphereGeometry(340, 36, 24));
     const skyMat = this.track(
       new THREE.ShaderMaterial({
         side: THREE.BackSide,
         depthWrite: false,
         uniforms: {
-          topColor: { value: new THREE.Color(0x04091a) },
-          midColor: { value: new THREE.Color(0x0d2147) },
-          horizonColor: { value: new THREE.Color(0x162e58) },
+          topColor: { value: new THREE.Color(0x030714) },
+          midColor: { value: new THREE.Color(0x0b1f44) },
+          horizonColor: { value: new THREE.Color(0x1b3768) },
         },
         vertexShader: `
           varying vec3 vWorldPos;
@@ -183,10 +322,18 @@ export class Arena {
           uniform vec3 midColor;
           uniform vec3 horizonColor;
           varying vec3 vWorldPos;
+          float hash(vec3 p) {
+            p = fract(p * 0.3183099 + 0.1);
+            p *= 17.0;
+            return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+          }
           void main() {
-            float h = clamp(normalize(vWorldPos).y, 0.0, 1.0);
-            vec3 col = mix(horizonColor, midColor, smoothstep(0.0, 0.35, h));
-            col = mix(col, topColor, smoothstep(0.35, 0.9, h));
+            vec3 dir = normalize(vWorldPos);
+            float h = clamp(dir.y, 0.0, 1.0);
+            vec3 col = mix(horizonColor, midColor, smoothstep(0.0, 0.32, h));
+            col = mix(col, topColor, smoothstep(0.32, 0.88, h));
+            float star = step(0.9965, hash(floor(dir * 260.0)));
+            col += vec3(0.7, 0.88, 1.0) * star * smoothstep(0.15, 0.65, h);
             gl_FragColor = vec4(col, 1.0);
           }
         `,
@@ -194,24 +341,26 @@ export class Arena {
     );
     this.group.add(new THREE.Mesh(skyGeo, skyMat));
 
-    // Distant futuristic stadium exterior ground
-    const outerFloorGeo = this.track(new THREE.CircleGeometry(280, 48));
+    const outerFloorGeo = this.track(new THREE.CircleGeometry(300, 48));
     const outerFloorMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x060b16, roughness: 0.95, metalness: 0.1 })
+      new THREE.MeshStandardMaterial({ color: 0x050a14, roughness: 0.92, metalness: 0.15 })
     );
     const outerFloor = new THREE.Mesh(outerFloorGeo, outerFloorMat);
     outerFloor.rotation.x = -Math.PI / 2;
     outerFloor.position.y = -0.35;
     this.group.add(outerFloor);
 
+    this.buildDistantSkyline();
+
     // 2. Playing Field Pitch
-    const pitchTex = this.createPitchTexture();
+    const { map: pitchTex, roughnessMap: pitchRough } = this.createPitchTextures();
     const pitchGeo = this.track(new THREE.PlaneGeometry(width, length));
     const pitchMat = this.track(
       new THREE.MeshStandardMaterial({
         map: pitchTex,
-        roughness: 0.55,
-        metalness: 0.12,
+        roughnessMap: pitchRough,
+        roughness: 0.58,
+        metalness: 0.18,
       })
     );
     const pitch = new THREE.Mesh(pitchGeo, pitchMat);
@@ -219,166 +368,214 @@ export class Arena {
     pitch.receiveShadow = true;
     this.group.add(pitch);
 
-    // Curved Floor-Wall Transition Apron visual strips
+    // 3. Perimeter Glass Walls + Exact Flush 45° Corner/Wall Bevel Ramps (1:1 with physics!)
     const apronMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x122238,
-        roughness: 0.4,
-        metalness: 0.5,
+        color: 0x102238,
+        roughness: 0.35,
+        metalness: 0.6,
       })
     );
-    const sideApronGeo = this.track(new THREE.BoxGeometry(3.8, 0.5, length - 12));
-    const leftApron = new THREE.Mesh(sideApronGeo, apronMat);
-    leftApron.position.set(-halfW + 1.3, 0.95, 0);
-    leftApron.rotation.z = -Math.PI / 4;
-    this.group.add(leftApron);
+    this.ledBannerMatBlue = this.track(new THREE.MeshBasicMaterial({ color: 0x1b8cff }));
+    this.ledBannerMatOrange = this.track(new THREE.MeshBasicMaterial({ color: 0xff6b1a }));
 
-    const rightApron = new THREE.Mesh(sideApronGeo, apronMat);
-    rightApron.position.set(halfW - 1.3, 0.95, 0);
-    rightApron.rotation.z = Math.PI / 4;
-    this.group.add(rightApron);
-
-    // 3. Transparent Hexagonal Arena Walls
     const hexTex = this.createWallHexTexture();
     const wallMat = this.track(
       new THREE.MeshPhysicalMaterial({
-        color: 0x1b6ca8,
+        color: 0x1b72b8,
         map: hexTex,
         transparent: true,
-        opacity: 0.28,
-        roughness: 0.15,
-        metalness: 0.2,
+        opacity: 0.24,
+        roughness: 0.12,
+        metalness: 0.25,
         side: THREE.DoubleSide,
         depthWrite: false,
       })
     );
 
-    // Side walls
-    const sideWallGeo = this.track(new THREE.PlaneGeometry(length - 20, height));
-    const leftWall = new THREE.Mesh(sideWallGeo, wallMat);
-    leftWall.position.set(-halfW, height / 2, 0);
-    leftWall.rotation.y = Math.PI / 2;
-    this.group.add(leftWall);
+    const segments = this.getPerimeterSegments();
+    const rampHalfLen = 2.3;
+    const rampHalfThick = 0.25;
+    // Offset so top face of 45-degree slab meets (inward=0, y=3) and (inward=3, y=0) cleanly
+    const rampCenterOffset = 1.5 - rampHalfThick * Math.SQRT1_2;
 
-    const rightWall = new THREE.Mesh(sideWallGeo, wallMat);
-    rightWall.position.set(halfW, height / 2, 0);
-    rightWall.rotation.y = -Math.PI / 2;
-    this.group.add(rightWall);
+    for (const seg of segments) {
+      // Visual transparent wall plane facing inward (+X local -> rotated -90° Y so Plane normal +Z aligns with +X)
+      const wallGeo = this.track(new THREE.PlaneGeometry(seg.span, height));
+      const wallMesh = new THREE.Mesh(wallGeo, wallMat);
+      wallMesh.position.set(seg.wx, height / 2, seg.wz);
+      const qWall = this.orientFromInwardNormal(seg.nx, seg.nz, 0);
+      const qPlaneAlign = new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        Math.PI / 2
+      );
+      wallMesh.quaternion.copy(qWall).multiply(qPlaneAlign);
+      this.group.add(wallMesh);
 
-    // Corner diagonal walls
-    const cornerDiagLen = Math.hypot(10, 10) + 0.4;
-    const cornerGeo = this.track(new THREE.PlaneGeometry(cornerDiagLen, height));
-    const cornerConfigs = [
-      { x: -halfW + 5, z: -halfL + 5, ry: Math.PI / 4 },
-      { x: halfW - 5, z: -halfL + 5, ry: -Math.PI / 4 },
-      { x: -halfW + 5, z: halfL - 5, ry: (3 * Math.PI) / 4 },
-      { x: halfW - 5, z: halfL - 5, ry: -(3 * Math.PI) / 4 },
-    ];
-    for (const c of cornerConfigs) {
-      const m = new THREE.Mesh(cornerGeo, wallMat);
-      m.position.set(c.x, height / 2, c.z);
-      m.rotation.y = c.ry;
-      this.group.add(m);
+      // Visual 45-degree perimeter ramp apron (exact match to physics collider)
+      const rampGeo = this.track(
+        new THREE.BoxGeometry(rampHalfLen * 2, rampHalfThick * 2, seg.span)
+      );
+      const rampMesh = new THREE.Mesh(rampGeo, apronMat);
+      rampMesh.position.set(
+        seg.wx + seg.nx * rampCenterOffset,
+        rampCenterOffset,
+        seg.wz + seg.nz * rampCenterOffset
+      );
+      rampMesh.quaternion.copy(this.orientFromInwardNormal(seg.nx, seg.nz, Math.PI / 4));
+      this.group.add(rampMesh);
+
+      // Glowing curb LED rail at top of ramp (y = 3.0)
+      if (seg.teamSide === 'split') {
+        const halfCurbGeo = this.track(new THREE.BoxGeometry(0.24, 0.24, seg.span / 2));
+        const blueCurb = new THREE.Mesh(halfCurbGeo, this.ledBannerMatBlue);
+        blueCurb.position.set(seg.wx + seg.nx * 0.14, 3.05, -seg.span / 4);
+        blueCurb.quaternion.copy(qWall);
+        this.group.add(blueCurb);
+
+        const orangeCurb = new THREE.Mesh(halfCurbGeo, this.ledBannerMatOrange);
+        orangeCurb.position.set(seg.wx + seg.nx * 0.14, 3.05, seg.span / 4);
+        orangeCurb.quaternion.copy(qWall);
+        this.group.add(orangeCurb);
+      } else {
+        const curbGeo = this.track(new THREE.BoxGeometry(0.24, 0.24, seg.span));
+        const curbMat = seg.teamSide === 'blue' ? this.ledBannerMatBlue : this.ledBannerMatOrange;
+        const curb = new THREE.Mesh(curbGeo, curbMat);
+        curb.position.set(seg.wx + seg.nx * 0.14, 3.05, seg.wz + seg.nz * 0.14);
+        curb.quaternion.copy(qWall);
+        this.group.add(curb);
+      }
     }
 
-    // End walls (around goals)
-    const sideWingW = (width - 20 - goalWidth) / 2;
-    const wingGeo = this.track(new THREE.PlaneGeometry(sideWingW, height));
+    // Wall headers above Blue and Orange goals
     const topHeaderGeo = this.track(new THREE.PlaneGeometry(goalWidth, height - goalHeight));
-
     [-1, 1].forEach((sign) => {
-      const zPos = sign * halfL;
-      const rotY = sign === -1 ? 0 : Math.PI;
-
-      const leftWing = new THREE.Mesh(wingGeo, wallMat);
-      leftWing.position.set(-goalWidth / 2 - sideWingW / 2, height / 2, zPos);
-      leftWing.rotation.y = rotY;
-      this.group.add(leftWing);
-
-      const rightWing = new THREE.Mesh(wingGeo, wallMat);
-      rightWing.position.set(goalWidth / 2 + sideWingW / 2, height / 2, zPos);
-      rightWing.rotation.y = rotY;
-      this.group.add(rightWing);
-
       const header = new THREE.Mesh(topHeaderGeo, wallMat);
-      header.position.set(0, goalHeight + (height - goalHeight) / 2, zPos);
-      header.rotation.y = rotY;
+      header.position.set(0, goalHeight + (height - goalHeight) / 2, sign * halfL);
+      header.rotation.y = sign === -1 ? 0 : Math.PI;
       this.group.add(header);
     });
 
-    // Overhead Dome Frame Trusses
+    // Overhead Dome Frame Trusses & Midfield Holographic Jumbotron
     const trussMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x1a263d,
-        metalness: 0.75,
-        roughness: 0.3,
+        color: 0x162238,
+        metalness: 0.82,
+        roughness: 0.25,
       })
     );
-    const neonRibMat = this.track(
-      new THREE.MeshBasicMaterial({ color: 0x24f0ff })
-    );
+    const neonRibMat = this.track(new THREE.MeshBasicMaterial({ color: 0x24f0ff }));
 
     const archCount = 7;
     for (let i = 0; i < archCount; i++) {
-      const z = -halfL + 10 + (i / (archCount - 1)) * (length - 20);
-      const archGeo = this.track(new THREE.TorusGeometry(halfW, 0.55, 8, 32, Math.PI));
+      const z = -halfL + cornerRadius + (i / (archCount - 1)) * (length - cornerRadius * 2);
+      const archGeo = this.track(new THREE.TorusGeometry(halfW, 0.55, 8, 36, Math.PI));
       const arch = new THREE.Mesh(archGeo, trussMat);
       arch.position.set(0, height - 10, z);
-      arch.scale.set(1, 0.32, 1);
+      arch.scale.set(1, 0.34, 1);
       this.group.add(arch);
 
       if (i % 2 === 0) {
-        const ribGeo = this.track(new THREE.TorusGeometry(halfW - 0.5, 0.16, 6, 32, Math.PI));
+        const ribGeo = this.track(new THREE.TorusGeometry(halfW - 0.55, 0.18, 6, 36, Math.PI));
         const rib = new THREE.Mesh(ribGeo, neonRibMat);
         rib.position.set(0, height - 10, z);
-        rib.scale.set(1, 0.32, 1);
+        rib.scale.set(1, 0.34, 1);
         this.group.add(rib);
       }
     }
 
-    // Glowing arena top rim border
-    const topRimMatBlue = this.track(new THREE.MeshBasicMaterial({ color: 0x1b8cff }));
-    const topRimMatOrange = this.track(new THREE.MeshBasicMaterial({ color: 0xff6b1a }));
-    const rimBarGeo = this.track(new THREE.BoxGeometry(0.45, 0.45, length / 2));
+    const jumboRingGeo = this.track(new THREE.TorusGeometry(10.5, 0.45, 10, 48));
+    jumboRingGeo.rotateX(Math.PI / 2);
+    this.jumbotronRing = new THREE.Mesh(jumboRingGeo, neonRibMat);
+    this.jumbotronRing.position.set(0, height - 1.2, 0);
+    this.group.add(this.jumbotronRing);
 
+    const jumboCoreGeo = this.track(new THREE.CylinderGeometry(8.5, 7.2, 2.8, 8));
+    const jumboCoreMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x0f1a2d,
+        metalness: 0.8,
+        roughness: 0.25,
+        emissive: 0x0c3468,
+        emissiveIntensity: 0.7,
+      })
+    );
+    const jumboCore = new THREE.Mesh(jumboCoreGeo, jumboCoreMat);
+    jumboCore.position.set(0, height + 0.5, 0);
+    this.group.add(jumboCore);
+
+    // Top rim border
+    const rimBarGeo = this.track(new THREE.BoxGeometry(0.48, 0.48, (length - cornerRadius * 2) / 2));
     [-1, 1].forEach((side) => {
-      const blueRim = new THREE.Mesh(rimBarGeo, topRimMatBlue);
-      blueRim.position.set(side * halfW, height, -length / 4);
+      const blueRim = new THREE.Mesh(rimBarGeo, this.ledBannerMatBlue);
+      blueRim.position.set(side * halfW, height, -(length - cornerRadius * 2) / 4);
       this.group.add(blueRim);
 
-      const orangeRim = new THREE.Mesh(rimBarGeo, topRimMatOrange);
-      orangeRim.position.set(side * halfW, height, length / 4);
+      const orangeRim = new THREE.Mesh(rimBarGeo, this.ledBannerMatOrange);
+      orangeRim.position.set(side * halfW, height, (length - cornerRadius * 2) / 4);
       this.group.add(orangeRim);
     });
 
     // 4. Goals (Blue at -Z, Orange at +Z)
     this.goalFrameBlueMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x1b8cff,
-        emissive: 0x0a4ca8,
-        emissiveIntensity: 1.2,
-        metalness: 0.6,
-        roughness: 0.25,
+        color: 0x249bff,
+        emissive: 0x1064d6,
+        emissiveIntensity: 1.5,
+        metalness: 0.7,
+        roughness: 0.2,
       })
     );
     this.goalFrameOrangeMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0xff6b1a,
-        emissive: 0xb03a06,
-        emissiveIntensity: 1.2,
-        metalness: 0.6,
-        roughness: 0.25,
+        color: 0xff7724,
+        emissive: 0xc94208,
+        emissiveIntensity: 1.5,
+        metalness: 0.7,
+        roughness: 0.2,
       })
     );
 
     this.buildGoalVisuals('blue', -halfL, -1, goalWidth, goalHeight, goalDepth);
     this.buildGoalVisuals('orange', halfL, 1, goalWidth, goalHeight, goalDepth);
 
-    // 5. Stadium Seating Tiers & Animated Spectator Crowd
+    // 5. Stadium Seating & Lighting
     this.buildStadiumSeating();
-
-    // 6. Floodlights & Arena Lighting
     this.buildLighting();
+  }
+
+  private buildDistantSkyline(): void {
+    const bldgMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x091326,
+        roughness: 0.7,
+        metalness: 0.4,
+      })
+    );
+    const winMatBlue = this.track(new THREE.MeshBasicMaterial({ color: 0x1b8cff }));
+    const winMatCyan = this.track(new THREE.MeshBasicMaterial({ color: 0x24f0ff }));
+    const count = 36;
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2;
+      const dist = 165 + (i % 4) * 22;
+      const w = 10 + (i % 3) * 5;
+      const h = 24 + ((i * 7) % 45);
+      const geo = this.track(new THREE.BoxGeometry(w, h, w));
+      const bldg = new THREE.Mesh(geo, bldgMat);
+      bldg.position.set(Math.cos(a) * dist, h / 2 - 2, Math.sin(a) * dist);
+      bldg.lookAt(0, h / 2 - 2, 0);
+      this.group.add(bldg);
+
+      const stripGeo = this.track(new THREE.BoxGeometry(w * 0.6, 0.7, 0.5));
+      const strip = new THREE.Mesh(stripGeo, i % 2 === 0 ? winMatBlue : winMatCyan);
+      strip.position.set(
+        Math.cos(a) * (dist - w * 0.52),
+        h - 4,
+        Math.sin(a) * (dist - w * 0.52)
+      );
+      strip.lookAt(0, h - 4, 0);
+      this.group.add(strip);
+    }
   }
 
   private buildGoalVisuals(
@@ -392,8 +589,7 @@ export class Arena {
     const frameMat = team === 'blue' ? this.goalFrameBlueMat : this.goalFrameOrangeMat;
     const netColor = team === 'blue' ? 0x1b8cff : 0xff6b1a;
 
-    // Goal Posts & Crossbar
-    const postGeo = this.track(new THREE.CylinderGeometry(0.45, 0.45, gh, 14));
+    const postGeo = this.track(new THREE.CylinderGeometry(0.45, 0.45, gh, 16));
     const leftPost = new THREE.Mesh(postGeo, frameMat);
     leftPost.position.set(-gw / 2, gh / 2, zLine);
     this.group.add(leftPost);
@@ -402,27 +598,26 @@ export class Arena {
     rightPost.position.set(gw / 2, gh / 2, zLine);
     this.group.add(rightPost);
 
-    const crossbarGeo = this.track(new THREE.CylinderGeometry(0.45, 0.45, gw + 0.9, 14));
+    const crossbarGeo = this.track(new THREE.CylinderGeometry(0.45, 0.45, gw + 0.9, 16));
     const crossbar = new THREE.Mesh(crossbarGeo, frameMat);
     crossbar.rotation.z = Math.PI / 2;
     crossbar.position.set(0, gh, zLine);
     this.group.add(crossbar);
 
-    // Goal Net Cage
     const netMat = this.track(
       new THREE.MeshBasicMaterial({
         color: netColor,
         wireframe: true,
         transparent: true,
-        opacity: 0.36,
+        opacity: 0.4,
       })
     );
-    const backNetGeo = this.track(new THREE.PlaneGeometry(gw, gh, 14, 6));
+    const backNetGeo = this.track(new THREE.PlaneGeometry(gw, gh, 16, 7));
     const backNet = new THREE.Mesh(backNetGeo, netMat);
     backNet.position.set(0, gh / 2, zLine + dir * gd);
     this.group.add(backNet);
 
-    const sideNetGeo = this.track(new THREE.PlaneGeometry(gd, gh, 6, 6));
+    const sideNetGeo = this.track(new THREE.PlaneGeometry(gd, gh, 7, 7));
     [-1, 1].forEach((sx) => {
       const sNet = new THREE.Mesh(sideNetGeo, netMat);
       sNet.position.set((sx * gw) / 2, gh / 2, zLine + dir * (gd / 2));
@@ -430,19 +625,18 @@ export class Arena {
       this.group.add(sNet);
     });
 
-    const topNetGeo = this.track(new THREE.PlaneGeometry(gw, gd, 14, 6));
+    const topNetGeo = this.track(new THREE.PlaneGeometry(gw, gd, 16, 7));
     const topNet = new THREE.Mesh(topNetGeo, netMat);
     topNet.position.set(0, gh, zLine + dir * (gd / 2));
     topNet.rotation.x = Math.PI / 2;
     this.group.add(topNet);
 
-    // Goal floor glow strip
     const floorMat = this.track(
       new THREE.MeshStandardMaterial({
         color: 0x0b1524,
         emissive: netColor,
-        emissiveIntensity: 0.45,
-        roughness: 0.4,
+        emissiveIntensity: 0.55,
+        roughness: 0.35,
       })
     );
     const gFloorGeo = this.track(new THREE.PlaneGeometry(gw, gd));
@@ -458,10 +652,9 @@ export class Arena {
     const halfW = width / 2;
 
     const standMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x0e1628, roughness: 0.85, metalness: 0.25 })
+      new THREE.MeshStandardMaterial({ color: 0x0d1527, roughness: 0.8, metalness: 0.3 })
     );
 
-    // Side grandstands (3 tiers each side)
     for (let tier = 0; tier < 3; tier++) {
       const tierGeo = this.track(new THREE.BoxGeometry(8, 3.2, length + 20));
       const y = 3 + tier * 3.8;
@@ -476,7 +669,6 @@ export class Arena {
       this.group.add(rightStand);
     }
 
-    // End stands behind goals
     for (let tier = 0; tier < 3; tier++) {
       const endGeo = this.track(new THREE.BoxGeometry(width + 18, 3.2, 8));
       const y = 6 + tier * 3.8;
@@ -491,132 +683,66 @@ export class Arena {
       this.group.add(orangeEnd);
     }
 
-    // Individually colored, instanced spectators keep the packed stands lightweight.
-    const bodyMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.88,
-        vertexColors: true,
-        emissive: 0x171717,
-        emissiveIntensity: 0.35,
-      })
-    );
-    const headMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.92,
-        vertexColors: true,
-        emissive: 0x17120e,
-        emissiveIntensity: 0.25,
-      })
-    );
-    const bodyGeo = this.track(new THREE.CapsuleGeometry(0.28, 0.55, 3, 6));
-    const headGeo = this.track(new THREE.SphereGeometry(0.21, 8, 6));
-    const maxSpecs = 2800;
-    this.spectatorMesh = new THREE.InstancedMesh(bodyGeo, bodyMat, maxSpecs);
-    this.spectatorHeadMesh = new THREE.InstancedMesh(headGeo, headMat, maxSpecs);
+    const dotGeo = this.track(new THREE.BoxGeometry(0.95, 1.35, 0.95));
+    const dotMat = this.track(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    const maxSpecs = 640;
+    this.spectatorMesh = new THREE.InstancedMesh(dotGeo, dotMat, maxSpecs);
 
-    const dummy = new THREE.Object3D();
+    const dummy = this.spectatorDummy;
     const color = new THREE.Color();
-    const jerseyColors = [
-      0x357fc0, 0x52a4dd, 0xd66c42, 0xea864a, 0x78a565, 0x9c75ae,
-      0xe2dfd3, 0xcac9bd, 0x657186, 0xc74f5d,
-    ];
-    const skinColors = [0xf0c5a1, 0xd8a27e, 0xb97958, 0x8f5b43, 0xe7b995];
     let idx = 0;
 
-    const addSpectator = (x: number, y: number, z: number, facing: number): void => {
-      if (idx >= maxSpecs) return;
-      const heightScale = 0.88 + Math.random() * 0.24;
-      const depthScale = 0.88 + Math.random() * 0.24;
-      const lean = (Math.random() - 0.5) * 0.14;
+    for (let tier = 0; tier < 3; tier++) {
+      const y = 5.4 + tier * 3.8;
+      const xOffset = halfW + 6.5 + tier * 6.5;
+      for (let z = -halfL + 4; z <= halfL - 4; z += 4.2) {
+        if (idx + 2 > maxSpecs) break;
+        for (const side of [-1, 1]) {
+          dummy.position.set(side * xOffset, y, z + (Math.random() - 0.5) * 1.2);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          this.spectatorMesh.setMatrixAt(idx, dummy.matrix);
+          this.spectatorBasePositions.push(dummy.position.clone());
+          this.spectatorPhases.push(Math.random() * Math.PI * 2);
 
-      dummy.position.set(x, y, z);
-      dummy.rotation.set(0, facing + lean, 0);
-      dummy.scale.set(depthScale, heightScale, depthScale);
-      dummy.updateMatrix();
-      this.spectatorMesh!.setMatrixAt(idx, dummy.matrix);
-
-      color.setHex(jerseyColors[Math.floor(Math.random() * jerseyColors.length)]);
-      this.spectatorBaseColors.push(color.clone());
-      this.spectatorMesh!.setColorAt(idx, color);
-
-      dummy.position.y = y + 0.72 * heightScale;
-      dummy.scale.setScalar(0.9 + Math.random() * 0.2);
-      dummy.updateMatrix();
-      this.spectatorHeadMesh!.setMatrixAt(idx, dummy.matrix);
-
-      color.setHex(skinColors[Math.floor(Math.random() * skinColors.length)]);
-      this.spectatorHeadBaseColors.push(color.clone());
-      this.spectatorHeadMesh!.setColorAt(idx, color);
-      idx++;
-    };
-
-    const sideRows = 9;
-    const sideRowGeo = this.track(new THREE.BoxGeometry(2.4, 0.55, length + 18));
-    const endRowGeo = this.track(new THREE.BoxGeometry(width + 18, 0.55, 2.4));
-    const seatMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x293d4d, roughness: 0.7, metalness: 0.25 })
-    );
-
-    // Rising side grandstands with a spectator on each seat.
-    for (let row = 0; row < sideRows; row++) {
-      const xOffset = halfW + 5.5 + row * 2.35;
-      const rowY = 1.35 + row * 1.05;
-      for (const side of [-1, 1]) {
-        const rowPlatform = new THREE.Mesh(sideRowGeo, seatMat);
-        rowPlatform.position.set(side * xOffset, rowY, 0);
-        this.group.add(rowPlatform);
-
-        for (let z = -halfL + 3; z <= halfL - 3; z += 1.6) {
-          if (Math.abs(z) < 1.8) continue;
-          addSpectator(
-            side * (xOffset + (Math.random() - 0.5) * 0.45),
-            rowY + 1.0,
-            z + (Math.random() - 0.5) * 0.55,
-            side < 0 ? Math.PI / 2 : -Math.PI / 2
-          );
-        }
-      }
-    }
-
-    // End stands continue the seating bowl behind both goals.
-    for (let row = 0; row < 8; row++) {
-      const zOffset = halfL + 5.5 + row * 2.35;
-      const rowY = 1.35 + row * 1.05;
-      for (const end of [-1, 1]) {
-        const rowPlatform = new THREE.Mesh(endRowGeo, seatMat);
-        rowPlatform.position.set(0, rowY, end * zOffset);
-        this.group.add(rowPlatform);
-
-        for (let x = -halfW + 4; x <= halfW - 4; x += 1.7) {
-          if (Math.abs(x) < 1.8) continue;
-          addSpectator(
-            x + (Math.random() - 0.5) * 0.55,
-            rowY + 1.0,
-            end * (zOffset + (Math.random() - 0.5) * 0.45),
-            end < 0 ? 0 : Math.PI
-          );
+          if (z < 0) {
+            color.setHex(Math.random() > 0.25 ? 0x2496ff : 0xffffff);
+          } else {
+            color.setHex(Math.random() > 0.25 ? 0xff7724 : 0xffffff);
+          }
+          this.spectatorBaseColors.push(color.clone());
+          this.spectatorMesh.setColorAt(idx, color);
+          idx++;
         }
       }
     }
 
     this.spectatorCount = idx;
     this.spectatorMesh.count = idx;
-    this.spectatorHeadMesh.count = idx;
     this.spectatorMesh.instanceMatrix.needsUpdate = true;
-    this.spectatorHeadMesh.instanceMatrix.needsUpdate = true;
     if (this.spectatorMesh.instanceColor) this.spectatorMesh.instanceColor.needsUpdate = true;
-    if (this.spectatorHeadMesh.instanceColor) this.spectatorHeadMesh.instanceColor.needsUpdate = true;
-    this.group.add(this.spectatorMesh, this.spectatorHeadMesh);
+    this.group.add(this.spectatorMesh);
 
-    // 4 Stadium Floodlight Towers
     const towerGeo = this.track(new THREE.BoxGeometry(3.2, 46, 3.2));
     const towerMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x162238, metalness: 0.7, roughness: 0.35 })
+      new THREE.MeshStandardMaterial({ color: 0x162238, metalness: 0.75, roughness: 0.3 })
     );
-    const panelGeo = this.track(new THREE.BoxGeometry(8, 3.5, 1.5));
-    const panelMat = this.track(new THREE.MeshBasicMaterial({ color: 0xdff5ff }));
+    const panelGeo = this.track(new THREE.BoxGeometry(9, 3.8, 1.5));
+    const panelMat = this.track(new THREE.MeshBasicMaterial({ color: 0xe6f8ff }));
+    const beamGeo = this.track(new THREE.ConeGeometry(20, 68, 18, 1, true));
+    beamGeo.translate(0, -34, 0);
+    beamGeo.rotateX(Math.PI / 2);
+    const beamMat = this.track(
+      new THREE.MeshBasicMaterial({
+        color: 0xaadfff,
+        transparent: true,
+        opacity: 0.04,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
 
     const towerPositions: [number, number][] = [
       [-halfW - 14, -halfL - 12],
@@ -633,19 +759,24 @@ export class Arena {
       panel.position.set(tx, 46, tz);
       panel.lookAt(0, 0, 0);
       this.group.add(panel);
+
+      const beam = new THREE.Mesh(beamGeo, beamMat);
+      beam.position.set(tx, 45, tz);
+      beam.lookAt(tx * 0.25, 0, tz * 0.35);
+      this.group.add(beam);
     }
   }
 
   private buildLighting(): void {
-    const hemi = new THREE.HemisphereLight(0x88c8ff, 0x121826, 1.15);
+    const hemi = new THREE.HemisphereLight(0x9ed4ff, 0x101828, 1.25);
     this.group.add(hemi);
 
-    const mainDir = new THREE.DirectionalLight(0xffffff, 1.9);
-    mainDir.position.set(28, 65, 22);
+    const mainDir = new THREE.DirectionalLight(0xffffff, 2.1);
+    mainDir.position.set(28, 68, 22);
     mainDir.castShadow = true;
     mainDir.shadow.mapSize.set(2048, 2048);
     mainDir.shadow.camera.near = 10;
-    mainDir.shadow.camera.far = 180;
+    mainDir.shadow.camera.far = 190;
     mainDir.shadow.camera.left = -75;
     mainDir.shadow.camera.right = 75;
     mainDir.shadow.camera.top = 75;
@@ -653,34 +784,33 @@ export class Arena {
     mainDir.shadow.bias = -0.0005;
     this.group.add(mainDir);
 
-    const blueGoalLight = new THREE.PointLight(0x1b8cff, 85, 55, 1.5);
-    blueGoalLight.position.set(0, 8, -this.dims.length / 2 + 2);
-    this.group.add(blueGoalLight);
-    this.floodLights.push(blueGoalLight);
+    const rimDir = new THREE.DirectionalLight(0x6eb8ff, 0.75);
+    rimDir.position.set(-34, 42, -38);
+    this.group.add(rimDir);
 
-    const orangeGoalLight = new THREE.PointLight(0xff6b1a, 85, 55, 1.5);
-    orangeGoalLight.position.set(0, 8, this.dims.length / 2 - 2);
-    this.group.add(orangeGoalLight);
-    this.floodLights.push(orangeGoalLight);
+    this.blueGoalLight = new THREE.PointLight(0x1b8cff, 95, 60, 1.45);
+    this.blueGoalLight.position.set(0, 8, -this.dims.length / 2 + 2);
+    this.group.add(this.blueGoalLight);
+
+    this.orangeGoalLight = new THREE.PointLight(0xff6b1a, 95, 60, 1.45);
+    this.orangeGoalLight.position.set(0, 8, this.dims.length / 2 - 2);
+    this.group.add(this.orangeGoalLight);
   }
 
-  private addStaticBox(
+  private addStaticBoxQuat(
     hx: number,
     hy: number,
     hz: number,
     x: number,
     y: number,
     z: number,
-    rotEuler?: { x: number; y: number; z: number },
+    quat?: THREE.Quaternion,
     restitution = 0.55,
-    friction = 0.4
+    friction = 0.35
   ): RAPIER.Collider {
     const bodyDesc = RAPIER.RigidBodyDesc.fixed().setTranslation(x, y, z);
-    if (rotEuler) {
-      const q = new THREE.Quaternion().setFromEuler(
-        new THREE.Euler(rotEuler.x, rotEuler.y, rotEuler.z)
-      );
-      bodyDesc.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w });
+    if (quat) {
+      bodyDesc.setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w });
     }
     const body = this.physics.world.createRigidBody(bodyDesc);
     const colDesc = RAPIER.ColliderDesc.cuboid(hx, hy, hz)
@@ -701,57 +831,64 @@ export class Arena {
     const halfW = width / 2;
     const wallT = 2.0;
 
-    // Main pitch floor (extends into goal floor as well)
-    this.addStaticBox(halfW + 10, 1.0, halfL + goalDepth + 4, 0, -1.0, 0, undefined, 0.55, 0.65);
+    // Main pitch floor (extends cleanly into goals)
+    this.addStaticBoxQuat(
+      halfW + 10,
+      1.0,
+      halfL + goalDepth + 4,
+      0,
+      -1.0,
+      0,
+      undefined,
+      0.55,
+      0.65
+    );
 
     // Ceiling
-    this.addStaticBox(halfW + 10, 1.0, halfL + 10, 0, height + 1.0, 0, undefined, 0.6, 0.3);
+    this.addStaticBoxQuat(halfW + 10, 1.0, halfL + 10, 0, height + 1.0, 0, undefined, 0.6, 0.3);
 
-    // Side walls
-    this.addStaticBox(wallT, height / 2 + 2, halfL, -halfW - wallT, height / 2, 0, undefined, 0.65, 0.2);
-    this.addStaticBox(wallT, height / 2 + 2, halfL, halfW + wallT, height / 2, 0, undefined, 0.65, 0.2);
+    // Exact 1:1 Perimeter Walls + 45° Floor-Wall Ramps matching the visual meshes
+    const segments = this.getPerimeterSegments();
+    const rampHalfLen = 2.3;
+    const rampHalfThick = 0.25;
+    const rampCenterOffset = 1.5 - rampHalfThick * Math.SQRT1_2;
 
-    // Curved / 45-degree floor-to-wall ramps along side walls (lets cars drive smoothly up walls!)
-    this.addStaticBox(2.2, 0.5, halfL - 8, -halfW + 1.1, 1.0, 0, { x: 0, y: 0, z: -Math.PI / 4 }, 0.45, 0.6);
-    this.addStaticBox(2.2, 0.5, halfL - 8, halfW - 1.1, 1.0, 0, { x: 0, y: 0, z: Math.PI / 4 }, 0.45, 0.6);
+    for (const seg of segments) {
+      const qWall = this.orientFromInwardNormal(seg.nx, seg.nz, 0);
+      // Shift wall box outward by wallT along -normal so inner face aligns exactly at (wx, wz)
+      this.addStaticBoxQuat(
+        wallT,
+        height / 2 + 2,
+        seg.span / 2 + 0.2,
+        seg.wx - seg.nx * wallT,
+        height / 2,
+        seg.wz - seg.nz * wallT,
+        qWall,
+        0.65,
+        0.2
+      );
 
-    // Diagonal corner bevel walls
-    const cornerDiagHalf = 7.6;
-    this.addStaticBox(wallT, height / 2 + 2, cornerDiagHalf, -halfW + 4.2, height / 2, -halfL + 4.2, {
-      x: 0,
-      y: Math.PI / 4,
-      z: 0,
-    });
-    this.addStaticBox(wallT, height / 2 + 2, cornerDiagHalf, halfW - 4.2, height / 2, -halfL + 4.2, {
-      x: 0,
-      y: -Math.PI / 4,
-      z: 0,
-    });
-    this.addStaticBox(wallT, height / 2 + 2, cornerDiagHalf, -halfW + 4.2, height / 2, halfL - 4.2, {
-      x: 0,
-      y: -Math.PI / 4,
-      z: 0,
-    });
-    this.addStaticBox(wallT, height / 2 + 2, cornerDiagHalf, halfW - 4.2, height / 2, halfL - 4.2, {
-      x: 0,
-      y: Math.PI / 4,
-      z: 0,
-    });
+      // 45-degree perimeter ramp collider (exact match to visual apron mesh)
+      const qRamp = this.orientFromInwardNormal(seg.nx, seg.nz, Math.PI / 4);
+      this.addStaticBoxQuat(
+        rampHalfLen,
+        rampHalfThick,
+        seg.span / 2,
+        seg.wx + seg.nx * rampCenterOffset,
+        rampCenterOffset,
+        seg.wz + seg.nz * rampCenterOffset,
+        qRamp,
+        0.45,
+        0.55
+      );
+    }
 
-    // End walls around goal openings
-    const wingHalfW = (width - goalWidth) / 4;
-    const wingCenterX = goalWidth / 2 + wingHalfW;
+    // Goal headers & goal box interiors
     const headerHeight = height - goalHeight;
-
     [-1, 1].forEach((sign) => {
       const zWall = sign * (halfL + wallT);
 
-      // Left & right back walls
-      this.addStaticBox(wingHalfW, height / 2 + 2, wallT, -wingCenterX, height / 2, zWall, undefined, 0.65, 0.2);
-      this.addStaticBox(wingHalfW, height / 2 + 2, wallT, wingCenterX, height / 2, zWall, undefined, 0.65, 0.2);
-
-      // Header above goal
-      this.addStaticBox(
+      this.addStaticBoxQuat(
         goalWidth / 2 + 1,
         headerHeight / 2,
         wallT,
@@ -763,20 +900,51 @@ export class Arena {
         0.2
       );
 
-      // Goal box interior (left side, right side, back wall, ceiling)
       const gMidZ = sign * (halfL + goalDepth / 2);
-      this.addStaticBox(1.0, goalHeight / 2 + 0.5, goalDepth / 2 + 1, -goalWidth / 2 - 1.0, goalHeight / 2, gMidZ);
-      this.addStaticBox(1.0, goalHeight / 2 + 0.5, goalDepth / 2 + 1, goalWidth / 2 + 1.0, goalHeight / 2, gMidZ);
-      this.addStaticBox(goalWidth / 2 + 1, goalHeight / 2 + 0.5, 1.0, 0, goalHeight / 2, sign * (halfL + goalDepth + 1.0));
-      this.addStaticBox(goalWidth / 2 + 1, 1.0, goalDepth / 2 + 1, 0, goalHeight + 1.0, gMidZ);
+      this.addStaticBoxQuat(
+        1.0,
+        goalHeight / 2 + 0.5,
+        goalDepth / 2 + 1,
+        -goalWidth / 2 - 1.0,
+        goalHeight / 2,
+        gMidZ
+      );
+      this.addStaticBoxQuat(
+        1.0,
+        goalHeight / 2 + 0.5,
+        goalDepth / 2 + 1,
+        goalWidth / 2 + 1.0,
+        goalHeight / 2,
+        gMidZ
+      );
+      this.addStaticBoxQuat(
+        goalWidth / 2 + 1,
+        goalHeight / 2 + 0.5,
+        1.0,
+        0,
+        goalHeight / 2,
+        sign * (halfL + goalDepth + 1.0)
+      );
+      this.addStaticBoxQuat(
+        goalWidth / 2 + 1,
+        1.0,
+        goalDepth / 2 + 1,
+        0,
+        goalHeight + 1.0,
+        gMidZ
+      );
     });
 
-    // Goal sensors (Rapier sensor colliders inside Blue and Orange goals)
+    // Goal sensors
     const createSensor = (zPos: number): number => {
       const body = this.physics.world.createRigidBody(
         RAPIER.RigidBodyDesc.fixed().setTranslation(0, goalHeight / 2, zPos)
       );
-      const colDesc = RAPIER.ColliderDesc.cuboid(goalWidth / 2 - 0.5, goalHeight / 2 - 0.4, goalDepth / 2 - 1.2)
+      const colDesc = RAPIER.ColliderDesc.cuboid(
+        goalWidth / 2 - 0.5,
+        goalHeight / 2 - 0.4,
+        goalDepth / 2 - 1.2
+      )
         .setSensor(true)
         .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS)
         .setCollisionGroups(makeCollisionGroups(COLLISION_GROUP.SENSOR, COLLISION_GROUP.BALL));
@@ -789,22 +957,34 @@ export class Arena {
   }
 
   public updateVisuals(timeSec: number, isGoalCelebrating: boolean): void {
-    if (!this.spectatorMesh || !this.spectatorHeadMesh) return;
-    const pulse = isGoalCelebrating ? 1.5 + Math.sin(timeSec * 18) * 0.5 : 0.85 + Math.sin(timeSec * 3.5) * 0.15;
+    this.jumbotronRing.rotation.z = timeSec * 0.28;
+
+    const goalPulse = isGoalCelebrating ? 165 + Math.sin(timeSec * 20) * 60 : 95;
+    this.blueGoalLight.intensity = goalPulse;
+    this.orangeGoalLight.intensity = goalPulse;
+
+    if (!this.spectatorMesh) return;
+    const pulse = isGoalCelebrating
+      ? 1.55 + Math.sin(timeSec * 18) * 0.5
+      : 0.88 + Math.sin(timeSec * 3.5) * 0.14;
     const temp = new THREE.Color();
+    const dummy = this.spectatorDummy;
     for (let i = 0; i < this.spectatorCount; i++) {
       const base = this.spectatorBaseColors[i];
-      const wave = isGoalCelebrating ? 0.6 + 0.4 * Math.sin(timeSec * 16 + i * 0.4) : 1.0;
+      const wave = isGoalCelebrating ? 0.65 + 0.4 * Math.sin(timeSec * 16 + i * 0.4) : 1.0;
       temp.copy(base).multiplyScalar(pulse * wave);
       this.spectatorMesh.setColorAt(i, temp);
-      temp.copy(this.spectatorHeadBaseColors[i]).multiplyScalar(pulse * wave);
-      this.spectatorHeadMesh.setColorAt(i, temp);
+
+      const cheer = Math.max(0, Math.sin(timeSec * (isGoalCelebrating ? 15 : 2.4) + this.spectatorPhases[i]));
+      dummy.position.copy(this.spectatorBasePositions[i]);
+      dummy.position.y += cheer * (isGoalCelebrating ? 0.42 : 0.08);
+      dummy.scale.set(1, 1 + cheer * (isGoalCelebrating ? 0.32 : 0.06), 1);
+      dummy.updateMatrix();
+      this.spectatorMesh.setMatrixAt(i, dummy.matrix);
     }
+    this.spectatorMesh.instanceMatrix.needsUpdate = true;
     if (this.spectatorMesh.instanceColor) {
       this.spectatorMesh.instanceColor.needsUpdate = true;
-    }
-    if (this.spectatorHeadMesh.instanceColor) {
-      this.spectatorHeadMesh.instanceColor.needsUpdate = true;
     }
   }
 

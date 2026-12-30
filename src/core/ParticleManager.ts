@@ -131,25 +131,25 @@ export class ParticleManager {
     trail: BoostTrailId
   ): void {
     const palette = TRAIL_PALETTES[trail] || TRAIL_PALETTES.plasma;
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       const p = this.allocSlot();
       p.active = true;
       p.life = 0;
-      p.maxLife = 0.24 + Math.random() * 0.16;
+      p.maxLife = 0.26 + Math.random() * 0.18;
       p.pos.set(
-        x + (Math.random() - 0.5) * 0.3,
-        y + (Math.random() - 0.5) * 0.25,
-        z + (Math.random() - 0.5) * 0.3
+        x + (Math.random() - 0.5) * 0.32,
+        y + (Math.random() - 0.5) * 0.22,
+        z + (Math.random() - 0.5) * 0.32
       );
       p.vel.set(
-        vx + (Math.random() - 0.5) * 4.5,
-        vy + (Math.random() - 0.5) * 3.5 + 1.2,
-        vz + (Math.random() - 0.5) * 4.5
+        vx + (Math.random() - 0.5) * 5.0,
+        vy + (Math.random() - 0.5) * 3.2 + 1.1,
+        vz + (Math.random() - 0.5) * 5.0
       );
-      p.scaleStart = 0.75 + Math.random() * 0.35;
-      p.scaleEnd = 0.05;
-      p.gravity = -1.5;
-      p.color.setHex(i === 0 ? palette[0] : palette[1]);
+      p.scaleStart = i === 0 ? 0.85 : 0.52 + Math.random() * 0.35;
+      p.scaleEnd = 0.04;
+      p.gravity = -1.8;
+      p.color.setHex(i === 0 ? 0xffffff : i === 1 ? palette[0] : palette[1]);
     }
   }
 

@@ -51,12 +51,21 @@ export class PhysicsManager {
     return () => this.collisionListeners.delete(listener);
   }
 
-  public step(frameDt: number, onSubStep: (dt: number) => void): void {
+  public getAlpha(): number {
+    return this.accumulator / this.fixedDt;
+  }
+
+  public step(
+    frameDt: number,
+    onSubStep: (dt: number) => void,
+    onBeforeStep?: () => void
+  ): void {
     const clampedDt = Math.min(frameDt, 0.05);
     this.accumulator += clampedDt;
     let steps = 0;
 
     while (this.accumulator >= this.fixedDt && steps < this.maxSubSteps) {
+      onBeforeStep?.();
       onSubStep(this.fixedDt);
       this.world.step(this.eventQueue);
 
