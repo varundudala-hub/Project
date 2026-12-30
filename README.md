@@ -11,7 +11,7 @@ The development command starts the Vite app on port `5173` and the multiplayer r
 
 ## Mobile controls
 
-Portrait orientation is the recommended layout. In a match, use the left-side pad to steer and accelerate/reverse; the right-side buttons handle jump, boost, drift, camera, and reset. Pause is in the upper-right corner. Touch devices use a lower render resolution and skip real-time shadows and bloom to help maintain frame rate.
+Hold the device horizontally (landscape) to play; phones in portrait show a rotate prompt. In a match, use the left-side pad to steer and accelerate/reverse; the right-side buttons handle jump, boost, drift, camera, and reset. Pause is in the upper-right corner. Touch devices use a lower render resolution and skip real-time shadows and bloom to help maintain frame rate.
 
 ## Multiplayer
 
