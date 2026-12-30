@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CarBodyId, CarCustomization, DecalId, Team, WheelStyleId } from '../types/game';
 
 import { createPlasmaMaterial, animatePlasma } from '../graphics/plasma';
@@ -89,7 +90,7 @@ function createExtrudedProfile(
   points: [number, number][],
   width: number,
   bevelSize = 0.08
-): THREE.ExtrudeGeometry {
+): THREE.BufferGeometry {
   const shape = new THREE.Shape();
   shape.moveTo(points[0][0], points[0][1]);
   for (let i = 1; i < points.length; i++) {
@@ -102,13 +103,77 @@ function createExtrudedProfile(
     bevelEnabled: true,
     bevelThickness: bevelSize,
     bevelSize,
-    bevelSegments: 2,
+    bevelSegments: 5,
   });
   // Extrude is along Z in shape (X=zForward, Y=yUp), rotate so shape X->+Z, extrude Z->X centered
   geo.translate(0, 0, -width / 2);
   geo.rotateY(-Math.PI / 2);
-  geo.computeVertexNormals();
-  return geo;
+  const smooth = toCreasedNormals(geo, THREE.MathUtils.degToRad(40));
+  if (smooth !== geo) geo.dispose();
+  applyLiveryUVs(smooth, width);
+  return smooth;
+}
+
+/** Projects the livery from above onto upward faces and keeps the flanks on the base colour. */
+function applyLiveryUVs(geo: THREE.BufferGeometry, width: number): void {
+  const position = geo.attributes.position as THREE.BufferAttribute;
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  for (let i = 0; i < position.count; i += 3) {
+    a.fromBufferAttribute(position, i);
+    b.fromBufferAttribute(position, i + 1);
+    c.fromBufferAttribute(position, i + 2);
+    const normal = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+    const flank = Math.abs(normal.x) > 0.7;
+    [a, b, c].forEach((p, k) => {
+      const v = p.z / 4.8 + 0.5;
+      uv.setXY(i + k, flank ? p.y * 0.18 : p.x / width + 0.5, v);
+    });
+  }
+}
+
+/** Repeats one geometry at many transforms in a single draw call. */
+function instanced(
+  geometry: THREE.BufferGeometry,
+  material: THREE.Material,
+  count: number,
+  place: (dummy: THREE.Object3D, index: number) => void,
+  track: <T extends { dispose: () => void }>(d: T) => T
+): THREE.InstancedMesh {
+  const mesh = track(new THREE.InstancedMesh(geometry, material, count));
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < count; i++) {
+    dummy.position.set(0, 0, 0);
+    dummy.rotation.set(0, 0, 0);
+    dummy.updateMatrix();
+    place(dummy, i);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i, dummy.matrix);
+  }
+  mesh.computeBoundingSphere();
+  return mesh;
+}
+
+/** Fine random bumps that make the metallic base coat sparkle beneath the clearcoat. */
+function createFlakeNormalMap(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = 'rgb(128,128,255)';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 9000; i++) {
+    const r = 128 + (Math.random() - 0.5) * 150;
+    const g = 128 + (Math.random() - 0.5) * 150;
+    ctx.fillStyle = `rgb(${r},${g},220)`;
+    ctx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(3, 3);
+  texture.anisotropy = 8;
+  return texture;
 }
 
 function buildWheelMesh(
@@ -125,19 +190,50 @@ function buildWheelMesh(
     new THREE.MeshStandardMaterial({ color: 0x12151c, roughness: 0.9, metalness: 0.18, ...tread })
   );
   const rimMat = track(
-    new THREE.MeshStandardMaterial({ color: 0xd9e4f5, roughness: 0.18, metalness: 0.92 })
+    new THREE.MeshPhysicalMaterial({
+      color: 0xe4ecf8,
+      roughness: 0.12,
+      metalness: 1,
+      clearcoat: 1,
+      clearcoatRoughness: 0.04,
+    })
   );
   const innerDishMat = track(
     new THREE.MeshStandardMaterial({ color: 0x1c2433, roughness: 0.35, metalness: 0.8 })
   );
   const glowMat = track(new THREE.MeshBasicMaterial({ color: accentColor }));
 
-  // Sculpted tire outer ring
-  const tireGeo = track(new THREE.CylinderGeometry(0.56, 0.56, 0.44, 24));
+  // Rounded tyre carcass with an instanced tread pattern
+  const profile = [
+    [0.4, -0.22],
+    [0.5, -0.215],
+    [0.545, -0.17],
+    [0.55, 0],
+    [0.545, 0.17],
+    [0.5, 0.215],
+    [0.4, 0.22],
+  ].map(([r, y]) => new THREE.Vector2(r, y));
+  const tireGeo = track(new THREE.LatheGeometry(profile, 40));
   tireGeo.rotateZ(Math.PI / 2);
   const tire = new THREE.Mesh(tireGeo, tireMat);
   tire.castShadow = true;
   wheelGroup.add(tire);
+
+  const treadGeo = track(new THREE.BoxGeometry(0.17, 0.035, 0.07));
+  wheelGroup.add(
+    instanced(
+      treadGeo,
+      tireMat,
+      48,
+      (d, i) => {
+        const side = i % 2 === 0 ? -1 : 1;
+        const angle = (Math.floor(i / 2) / 24) * Math.PI * 2 + (side > 0 ? 0.13 : 0);
+        d.position.set(side * 0.09, Math.cos(angle) * 0.553, Math.sin(angle) * 0.553);
+        d.rotation.set(angle, side * 0.35, 0, 'XYZ');
+      },
+      track
+    )
+  );
 
   // Recessed rim dish
   const dishGeo = track(new THREE.CylinderGeometry(0.39, 0.39, 0.45, 20));
@@ -163,12 +259,37 @@ function buildWheelMesh(
   }
 
   const spokeCount = style === 'hexspoke' ? 6 : style === 'aeroblade' ? 4 : 5;
-  const spokeGeo = track(new THREE.BoxGeometry(0.47, 0.065, 0.68));
-  for (let i = 0; i < spokeCount; i++) {
-    const spoke = new THREE.Mesh(spokeGeo, style === 'aeroblade' ? glowMat : rimMat);
-    spoke.rotation.x = (i / spokeCount) * Math.PI;
-    wheelGroup.add(spoke);
-  }
+  const spokeGeo = track(new THREE.BoxGeometry(0.47, 0.065, 0.74));
+  wheelGroup.add(
+    instanced(
+      spokeGeo,
+      style === 'aeroblade' ? glowMat : rimMat,
+      spokeCount,
+      (d, i) => d.rotation.set((i / spokeCount) * Math.PI, 0, 0),
+      track
+    )
+  );
+
+  const boltGeo = track(new THREE.CylinderGeometry(0.032, 0.032, 0.52, 6));
+  boltGeo.rotateZ(Math.PI / 2);
+  wheelGroup.add(
+    instanced(
+      boltGeo,
+      innerDishMat,
+      6,
+      (d, i) => {
+        const angle = (i / 6) * Math.PI * 2;
+        d.position.set(0, Math.cos(angle) * 0.09, Math.sin(angle) * 0.09);
+      },
+      track
+    )
+  );
+
+  const lipGeo = track(new THREE.TorusGeometry(0.405, 0.028, 8, 40));
+  lipGeo.rotateY(Math.PI / 2);
+  wheelGroup.add(
+    instanced(lipGeo, rimMat, 2, (d, i) => d.position.set(i === 0 ? 0.222 : -0.222, 0, 0), track)
+  );
 
   return wheelGroup;
 }
@@ -192,14 +313,17 @@ export function buildCarVisuals(
   root.add(chassisGroup);
 
   const decalTex = track(createDecalTexture(primaryHex, accentHex, custom.decal));
+  decalTex.anisotropy = 8;
+  const flakes = track(createFlakeNormalMap());
   const bodyMat = track(
     new THREE.MeshPhysicalMaterial({
       map: decalTex,
-      roughness: 0.24,
-      metalness: 0.62,
+      roughness: 0.38,
+      metalness: 0.75,
+      normalMap: flakes,
+      normalScale: new THREE.Vector2(0.22, 0.22),
       clearcoat: 1.0,
-      clearcoatRoughness: 0.08,
-      reflectivity: 0.9,
+      clearcoatRoughness: 0.02,
     })
   );
   const plating = createSurface('plating', 1.5, 1.5);
@@ -215,11 +339,13 @@ export function buildCarVisuals(
   );
   const glassMat = track(
     new THREE.MeshPhysicalMaterial({
-      color: 0x091322,
-      roughness: 0.06,
-      metalness: 0.15,
+      color: 0x0a1a2e,
+      roughness: 0.03,
+      metalness: 0.9,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
+      clearcoatRoughness: 0.0,
+      iridescence: 0.6,
+      iridescenceIOR: 1.6,
     })
   );
   const neonMat = track(new THREE.MeshBasicMaterial({ color: accentNum }));
@@ -419,6 +545,49 @@ export function buildCarVisuals(
     strut.position.set(sx, 1.08, -1.92);
     chassisGroup.add(strut);
   });
+
+  // Instanced hardware: grille slats, diffuser fins, engine-deck louvres and sill rivets
+  const chromeMat = track(
+    new THREE.MeshPhysicalMaterial({ color: 0xcfd9e8, metalness: 1, roughness: 0.16, clearcoat: 1 })
+  );
+  const slatGeo = track(new THREE.BoxGeometry(0.045, 0.2, 0.08));
+  chassisGroup.add(
+    instanced(slatGeo, chromeMat, 9, (d, i) => d.position.set((i - 4) * 0.095, 0.47, 2.3), track)
+  );
+  const finGeoRear = track(new THREE.BoxGeometry(0.05, 0.2, 0.5));
+  chassisGroup.add(
+    instanced(
+      finGeoRear,
+      darkMetalMat,
+      8,
+      (d, i) => d.position.set((i < 4 ? -1 : 1) * (0.78 + (i % 4) * 0.1), 0.26, -2.17),
+      track
+    )
+  );
+  const louvreGeo = track(new THREE.BoxGeometry(1.05, 0.04, 0.09));
+  const deckY = { titan: 1.6, interceptor: 1.42, phantom: 1.33, valkyrie: 1.22 }[body];
+  chassisGroup.add(
+    instanced(
+      louvreGeo,
+      darkMetalMat,
+      5,
+      (d, i) => {
+        d.position.set(0, deckY, -0.35 - i * 0.16);
+        d.rotation.x = -0.25;
+      },
+      track
+    )
+  );
+  const rivetGeo = track(new THREE.SphereGeometry(0.035, 8, 6));
+  chassisGroup.add(
+    instanced(
+      rivetGeo,
+      chromeMat,
+      20,
+      (d, i) => d.position.set(i < 10 ? -1.17 : 1.17, 0.24, -1.4 + (i % 10) * 0.31),
+      track
+    )
+  );
 
   // Sleek LED Headlights & Taillights
   const lightGeo = track(new THREE.BoxGeometry(0.5, 0.12, 0.12));

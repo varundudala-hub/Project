@@ -97,7 +97,6 @@ export function buildStadiumGreebles(
       roughness: 0.55,
       normalMap: surface.normalMap,
       roughnessMap: surface.roughnessMap,
-      envMapIntensity: 1.4,
     })
   );
   const instanced = (

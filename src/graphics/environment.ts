@@ -55,6 +55,11 @@ export function createStadiumEnvironment(renderer: THREE.WebGLRenderer): THREE.W
     for (const z of [-32, 32]) addPanel(0xeaf6ff, 14, [x, 26, z], 9, 5);
     addPanel(0x9fdcff, 4, [x * 0.45, 38, 0], 3, 46);
   }
+  for (const side of [-1, 1]) {
+    addPanel(0xffffff, 3.5, [side * 42, 11, 0], 2.2, 60);
+    addPanel(0xbfe4ff, 2.2, [side * 40, 22, side * 10], 26, 1.4);
+  }
+  addPanel(0xffffff, 3, [0, 44, 0], 30, 8);
   addPanel(0x1b8cff, 5, [0, 4, -45], 42, 5);
   addPanel(0xff6b1a, 5, [0, 4, 45], 42, 5);
 
