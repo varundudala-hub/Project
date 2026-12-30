@@ -33,6 +33,45 @@ import {
   RigidBodySnapshot,
 } from '../network/MultiplayerClient';
 
+// Keep guest rendering slightly behind the host so packet jitter can be interpolated smoothly.
+const NETWORK_SNAPSHOT_INTERPOLATION_DELAY_MS = 50;
+
+interface TimedNetworkSnapshot {
+  state: MatchSnapshot;
+  receivedAt: number;
+}
+
+const lerp = (from: number, to: number, alpha: number): number => from + (to - from) * alpha;
+
+const interpolateRigidBodySnapshot = (
+  from: RigidBodySnapshot,
+  to: RigidBodySnapshot,
+  alpha: number
+): RigidBodySnapshot => {
+  const rotation = new THREE.Quaternion(...from.rotation).slerp(
+    new THREE.Quaternion(...to.rotation),
+    alpha
+  );
+  return {
+    translation: [
+      lerp(from.translation[0], to.translation[0], alpha),
+      lerp(from.translation[1], to.translation[1], alpha),
+      lerp(from.translation[2], to.translation[2], alpha),
+    ],
+    rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+    linearVelocity: [
+      lerp(from.linearVelocity[0], to.linearVelocity[0], alpha),
+      lerp(from.linearVelocity[1], to.linearVelocity[1], alpha),
+      lerp(from.linearVelocity[2], to.linearVelocity[2], alpha),
+    ],
+    angularVelocity: [
+      lerp(from.angularVelocity[0], to.angularVelocity[0], alpha),
+      lerp(from.angularVelocity[1], to.angularVelocity[1], alpha),
+      lerp(from.angularVelocity[2], to.angularVelocity[2], alpha),
+    ],
+  };
+};
+
 const TRAINING_DRILLS: TrainingDrill[] = [
   {
     id: 'striker_1',
@@ -123,6 +162,7 @@ export class GameManager {
   private remoteInput: CarInput = this.neutralInput();
   private remoteJumpQueued = false;
   private snapshotTimer = 0;
+  private networkSnapshotBuffer: TimedNetworkSnapshot[] = [];
   private networkResumePhase: MatchPhase = 'playing';
 
   // Garage 3D preview
@@ -685,6 +725,7 @@ export class GameManager {
     this.cars.push(this.networkRemoteCar);
     this.resetKickoffPositions();
     this.snapshotTimer = 0;
+    this.networkSnapshotBuffer = [];
   }
 
   private restartCurrentMatch(): void {
@@ -744,7 +785,14 @@ export class GameManager {
         }
         break;
       case 'snapshot':
-        if (this.multiplayerRole === 'guest') this.applyNetworkSnapshot(message.state);
+        if (this.multiplayerRole === 'guest') {
+          this.networkSnapshotBuffer.push({
+            state: message.state,
+            receivedAt: performance.now(),
+          });
+          if (this.networkSnapshotBuffer.length > 12) this.networkSnapshotBuffer.shift();
+          this.applyNetworkSnapshotMetadata(message.state);
+        }
         break;
     }
   }
@@ -755,6 +803,7 @@ export class GameManager {
     this.multiplayerRole = null;
     this.remoteInput = this.neutralInput();
     this.remoteJumpQueued = false;
+    this.networkSnapshotBuffer = [];
     if (this.multiplayerKind === 'online') this.multiplayerKind = 'none';
   }
 
@@ -816,7 +865,7 @@ export class GameManager {
     });
   }
 
-  private applyNetworkSnapshot(snapshot: MatchSnapshot): void {
+  private applyNetworkSnapshotBodies(snapshot: MatchSnapshot): void {
     for (const car of this.cars) {
       const state = snapshot.cars[car.id];
       if (!state) continue;
@@ -829,13 +878,52 @@ export class GameManager {
       car.isSupersonic = car.speed >= 48;
     }
     this.applyBodySnapshot(this.ball.body, snapshot.ball);
+  }
+
+  private applyNetworkSnapshotMetadata(snapshot: MatchSnapshot): void {
     const wasEnded = this.scoreManager.phase === 'ended';
-    this.scoreManager.phase = snapshot.phase;
+    if (this.scoreManager.phase !== 'paused' && !wasEnded) {
+      this.scoreManager.phase = snapshot.phase;
+    }
     this.scoreManager.timeRemaining = snapshot.timeRemaining;
     this.scoreManager.stats = { ...snapshot.stats };
     if (!wasEnded && snapshot.phase === 'ended') {
       this.ui.showEndGame(this.scoreManager.stats, this.playerTeam);
     }
+  }
+
+  private applyBufferedNetworkSnapshot(now: number): void {
+    const buffer = this.networkSnapshotBuffer;
+    if (buffer.length === 0) return;
+
+    const targetTime = now - NETWORK_SNAPSHOT_INTERPOLATION_DELAY_MS;
+    while (buffer.length > 2 && buffer[1].receivedAt <= targetTime) {
+      buffer.shift();
+    }
+
+    const from = buffer[0];
+    const to = buffer[1];
+    if (!to) {
+      this.applyNetworkSnapshotBodies(from.state);
+      return;
+    }
+
+    const duration = to.receivedAt - from.receivedAt;
+    const alpha =
+      duration > 0 ? Math.max(0, Math.min(1, (targetTime - from.receivedAt) / duration)) : 1;
+    const cars: MatchSnapshot['cars'] = {};
+    for (const [id, fromCar] of Object.entries(from.state.cars)) {
+      const toCar = to.state.cars[id] ?? fromCar;
+      cars[id] = {
+        ...interpolateRigidBodySnapshot(fromCar, toCar, alpha),
+        boost: lerp(fromCar.boost, toCar.boost, alpha),
+      };
+    }
+    this.applyNetworkSnapshotBodies({
+      ...to.state,
+      cars,
+      ball: interpolateRigidBodySnapshot(from.state.ball, to.state.ball, alpha),
+    });
   }
 
   private resetKickoffPositions(): void {
@@ -1271,6 +1359,10 @@ export class GameManager {
     const frameDt = Math.min(0.05, (now - this.lastTime) / 1000);
     this.lastTime = now;
     this.elapsedSec += frameDt;
+
+    if (this.multiplayerRole === 'guest') {
+      this.applyBufferedNetworkSnapshot(now);
+    }
 
     const phase = this.scoreManager.phase;
 
