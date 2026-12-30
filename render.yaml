@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: turbo-strike-multiplayer
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm run multiplayer
+    healthCheckPath: /health
