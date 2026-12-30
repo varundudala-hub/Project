@@ -11,6 +11,8 @@ interface ParticleSlot {
   scaleEnd: number;
   gravity: number;
   color: THREE.Color;
+  orientation: THREE.Quaternion;
+  stretch: number;
 }
 
 interface RingSlot {
@@ -46,6 +48,10 @@ export class ParticleManager {
   private readonly dummy = new THREE.Object3D();
   private readonly scratchColor = new THREE.Color();
   private readonly zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+  private readonly plasmaAxis = new THREE.Vector3(0, 0, 1);
+  private readonly plasmaDirection = new THREE.Vector3();
+  private readonly particleSpin = new THREE.Quaternion();
+  private readonly particleEuler = new THREE.Euler();
 
   constructor(scene: THREE.Scene) {
     const geom = new THREE.IcosahedronGeometry(0.42, 0);
@@ -72,6 +78,8 @@ export class ParticleManager {
         scaleEnd: 0,
         gravity: 0,
         color: new THREE.Color(0xffffff),
+        orientation: new THREE.Quaternion(),
+        stretch: 1,
       });
       this.mesh.setMatrixAt(i, this.zeroMatrix);
       this.mesh.setColorAt(i, this.scratchColor);
@@ -112,6 +120,8 @@ export class ParticleManager {
   private allocSlot(): ParticleSlot {
     const slot = this.pool[this.cursor];
     this.cursor = (this.cursor + 1) % this.maxParticles;
+    slot.orientation.identity();
+    slot.stretch = 1;
     return slot;
   }
 
@@ -150,6 +160,9 @@ export class ParticleManager {
       p.scaleEnd = 0.04;
       p.gravity = -1.8;
       p.color.setHex(i === 0 ? 0xffffff : i === 1 ? palette[0] : palette[1]);
+      p.stretch = i === 0 ? 4.2 : 3.1;
+      this.plasmaDirection.copy(p.vel).normalize();
+      p.orientation.setFromUnitVectors(this.plasmaAxis, this.plasmaDirection);
     }
   }
 
@@ -285,8 +298,15 @@ export class ParticleManager {
 
       const s = THREE.MathUtils.lerp(p.scaleStart, p.scaleEnd, t);
       this.dummy.position.copy(p.pos);
-      this.dummy.scale.setScalar(s);
-      this.dummy.rotation.set(p.life * 4, p.life * 3, 0);
+      if (p.stretch > 1) {
+        this.particleEuler.set(p.life * 4, p.life * 3, 0);
+        this.particleSpin.setFromEuler(this.particleEuler);
+        this.dummy.quaternion.copy(p.orientation).multiply(this.particleSpin);
+        this.dummy.scale.set(s, s, s * p.stretch);
+      } else {
+        this.dummy.scale.setScalar(s);
+        this.dummy.rotation.set(p.life * 4, p.life * 3, 0);
+      }
       this.dummy.updateMatrix();
       this.mesh.setMatrixAt(i, this.dummy.matrix);
 

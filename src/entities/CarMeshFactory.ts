@@ -429,6 +429,18 @@ export function buildCarVisuals(
   const flameGeo = track(new THREE.ConeGeometry(0.22, 1.35, 12));
   flameGeo.rotateX(-Math.PI / 2);
   flameGeo.translate(0, 0, -0.68);
+  const flameCoreGeo = track(new THREE.ConeGeometry(0.105, 0.82, 10));
+  flameCoreGeo.rotateX(-Math.PI / 2);
+  flameCoreGeo.translate(0, 0, -0.42);
+  const flameCoreMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xd8fbff,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
 
   const thrusterGlows: THREE.Mesh[] = [];
   const thrusterFlames: THREE.Mesh[] = [];
@@ -460,6 +472,12 @@ export function buildCarVisuals(
     flame.visible = false;
     chassisGroup.add(flame);
     thrusterFlames.push(flame);
+
+    const flameCore = new THREE.Mesh(flameCoreGeo, flameCoreMat);
+    flameCore.position.set(tx, 0.48, -2.5);
+    flameCore.visible = false;
+    chassisGroup.add(flameCore);
+    thrusterFlames.push(flameCore);
   });
 
   // 4 Wheels [FL (+X, +Z), FR (-X, +Z), RL (+X, -Z), RR (-X, -Z)]

@@ -573,14 +573,19 @@ export class CarController {
     }
 
     // Pulse thruster glow & flame cones when boosting
-    const glowScale = this.isBoosting ? 1.65 + Math.random() * 0.35 : 0.72;
+    const flamePulse = 0.5 + 0.5 * Math.sin(this.wheelSpinAngle * 1.7);
+    const glowScale = this.isBoosting ? 1.65 + flamePulse * 0.35 : 0.72;
     for (const g of this.visuals.thrusterGlows) {
       g.scale.setScalar(glowScale);
     }
-    for (const f of this.visuals.thrusterFlames) {
+    for (let i = 0; i < this.visuals.thrusterFlames.length; i++) {
+      const f = this.visuals.thrusterFlames[i];
+      const core = i % 2 === 1;
       f.visible = this.isBoosting;
       if (this.isBoosting) {
-        f.scale.set(1, 1, 0.85 + Math.random() * 0.65);
+        const length = 0.85 + flamePulse * 0.65;
+        const width = core ? 0.62 : 1;
+        f.scale.set(width, width, length * (core ? 0.82 : 1));
       }
     }
   }

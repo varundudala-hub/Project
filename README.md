@@ -11,7 +11,11 @@ The development command starts the Vite app on port `5173` and the multiplayer r
 
 ## Mobile controls
 
-Hold the device horizontally (landscape) to play; phones in portrait show a rotate prompt. In a match, use the left-side pad to steer and accelerate/reverse; the right-side buttons handle jump, boost, drift, camera, and reset. Pause is in the upper-right corner. Touch devices use a lower render resolution and skip real-time shadows and bloom to help maintain frame rate.
+Hold the device horizontally (landscape) to play; phones in portrait show a rotate prompt. In a match, use the left-side pad to steer and accelerate/reverse; the right-side buttons handle jump, boost, drift, camera, and reset. Pause is in the upper-right corner. Touch devices use a lower render resolution and skip real-time shadows and desktop post-processing to help maintain frame rate.
+
+## Graphics
+
+High-quality desktop rendering uses a procedural image-based lighting environment, PBR surfaces, a subtly displaced pitch, instanced stadium details, HDR bloom, speed-based motion blur, and color grading. Mobile keeps the emissive lighting and instanced effects while skipping the full-screen post-processing passes.
 
 ## Multiplayer
 

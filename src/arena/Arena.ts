@@ -48,6 +48,7 @@ export class Arena {
   private createPitchTextures(): {
     map: THREE.CanvasTexture;
     roughnessMap: THREE.CanvasTexture;
+    displacementMap: THREE.CanvasTexture;
   } {
     const canvas = document.createElement('canvas');
     canvas.width = 1024;
@@ -164,7 +165,40 @@ export class Arena {
     const roughnessMap = new THREE.CanvasTexture(rCanvas);
     roughnessMap.anisotropy = 4;
 
-    return { map: this.track(map), roughnessMap: this.track(roughnessMap) };
+    const heightCanvas = document.createElement('canvas');
+    heightCanvas.width = 256;
+    heightCanvas.height = 384;
+    const heightCtx = heightCanvas.getContext('2d')!;
+    const heightImage = heightCtx.createImageData(heightCanvas.width, heightCanvas.height);
+    for (let y = 0; y < heightCanvas.height; y++) {
+      for (let x = 0; x < heightCanvas.width; x++) {
+        const u = (x / heightCanvas.width) * Math.PI * 2;
+        const v = (y / heightCanvas.height) * Math.PI * 2;
+        const relief =
+          Math.sin(u * 7) * Math.cos(v * 9) * 0.48 +
+          Math.sin(u * 13 + v * 5) * 0.24 +
+          Math.cos(u * 3 - v * 17) * 0.16;
+        const value = Math.round(128 + relief * 76);
+        const index = (y * heightCanvas.width + x) * 4;
+        heightImage.data[index] = value;
+        heightImage.data[index + 1] = value;
+        heightImage.data[index + 2] = value;
+        heightImage.data[index + 3] = 255;
+      }
+    }
+    heightCtx.putImageData(heightImage, 0, 0);
+
+    const displacementMap = new THREE.CanvasTexture(heightCanvas);
+    displacementMap.wrapS = THREE.RepeatWrapping;
+    displacementMap.wrapT = THREE.RepeatWrapping;
+    displacementMap.repeat.set(3, 4);
+    displacementMap.anisotropy = 4;
+
+    return {
+      map: this.track(map),
+      roughnessMap: this.track(roughnessMap),
+      displacementMap: this.track(displacementMap),
+    };
   }
 
   private createWallHexTexture(): THREE.CanvasTexture {
@@ -353,14 +387,23 @@ export class Arena {
     this.buildDistantSkyline();
 
     // 2. Playing Field Pitch
-    const { map: pitchTex, roughnessMap: pitchRough } = this.createPitchTextures();
-    const pitchGeo = this.track(new THREE.PlaneGeometry(width, length));
+    const {
+      map: pitchTex,
+      roughnessMap: pitchRough,
+      displacementMap: pitchDisplacement,
+    } = this.createPitchTextures();
+    const pitchGeo = this.track(new THREE.PlaneGeometry(width, length, 128, 192));
     const pitchMat = this.track(
       new THREE.MeshStandardMaterial({
         map: pitchTex,
         roughnessMap: pitchRough,
-        roughness: 0.58,
-        metalness: 0.18,
+        bumpMap: pitchDisplacement,
+        bumpScale: 0.018,
+        displacementMap: pitchDisplacement,
+        displacementScale: 0.028,
+        displacementBias: -0.014,
+        roughness: 0.54,
+        metalness: 0.2,
       })
     );
     const pitch = new THREE.Mesh(pitchGeo, pitchMat);
@@ -541,6 +584,7 @@ export class Arena {
 
     // 5. Stadium Seating & Lighting
     this.buildStadiumSeating();
+    this.buildGreebles();
     this.buildLighting();
   }
 
@@ -552,30 +596,44 @@ export class Arena {
         metalness: 0.4,
       })
     );
-    const winMatBlue = this.track(new THREE.MeshBasicMaterial({ color: 0x1b8cff }));
-    const winMatCyan = this.track(new THREE.MeshBasicMaterial({ color: 0x24f0ff }));
     const count = 36;
+    const bldgGeo = this.track(new THREE.BoxGeometry(1, 1, 1));
+    const bldgMesh = new THREE.InstancedMesh(bldgGeo, bldgMat, count);
+    const stripGeo = this.track(new THREE.BoxGeometry(1, 1, 1));
+    const stripMat = this.track(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    const stripMesh = new THREE.InstancedMesh(stripGeo, stripMat, count);
+    const dummy = new THREE.Object3D();
+    const stripColor = new THREE.Color();
+
     for (let i = 0; i < count; i++) {
       const a = (i / count) * Math.PI * 2;
       const dist = 165 + (i % 4) * 22;
       const w = 10 + (i % 3) * 5;
       const h = 24 + ((i * 7) % 45);
-      const geo = this.track(new THREE.BoxGeometry(w, h, w));
-      const bldg = new THREE.Mesh(geo, bldgMat);
-      bldg.position.set(Math.cos(a) * dist, h / 2 - 2, Math.sin(a) * dist);
-      bldg.lookAt(0, h / 2 - 2, 0);
-      this.group.add(bldg);
+      dummy.position.set(Math.cos(a) * dist, h / 2 - 2, Math.sin(a) * dist);
+      dummy.scale.set(w, h, w);
+      dummy.lookAt(0, h / 2 - 2, 0);
+      dummy.updateMatrix();
+      bldgMesh.setMatrixAt(i, dummy.matrix);
 
-      const stripGeo = this.track(new THREE.BoxGeometry(w * 0.6, 0.7, 0.5));
-      const strip = new THREE.Mesh(stripGeo, i % 2 === 0 ? winMatBlue : winMatCyan);
-      strip.position.set(
+      dummy.position.set(
         Math.cos(a) * (dist - w * 0.52),
         h - 4,
         Math.sin(a) * (dist - w * 0.52)
       );
-      strip.lookAt(0, h - 4, 0);
-      this.group.add(strip);
+      dummy.scale.set(w * 0.6, 0.7, 0.5);
+      dummy.lookAt(0, h - 4, 0);
+      dummy.updateMatrix();
+      stripMesh.setMatrixAt(i, dummy.matrix);
+      stripColor.setHex(i % 2 === 0 ? 0x1b8cff : 0x24f0ff);
+      stripMesh.setColorAt(i, stripColor);
     }
+    bldgMesh.instanceMatrix.needsUpdate = true;
+    stripMesh.instanceMatrix.needsUpdate = true;
+    if (stripMesh.instanceColor) stripMesh.instanceColor.needsUpdate = true;
+    bldgMesh.computeBoundingSphere();
+    stripMesh.computeBoundingSphere();
+    this.group.add(bldgMesh, stripMesh);
   }
 
   private buildGoalVisuals(
@@ -765,6 +823,97 @@ export class Arena {
       beam.lookAt(tx * 0.25, 0, tz * 0.35);
       this.group.add(beam);
     }
+  }
+
+  private buildGreebles(): void {
+    const { length, width } = this.dims;
+    const halfL = length / 2;
+    const halfW = width / 2;
+    const maxPanels = 64;
+    const panelMesh = new THREE.InstancedMesh(
+      this.track(new THREE.BoxGeometry(2.2, 0.78, 0.2)),
+      this.track(
+        new THREE.MeshStandardMaterial({
+          color: 0x859bb5,
+          metalness: 0.88,
+          roughness: 0.28,
+        })
+      ),
+      maxPanels
+    );
+    const stripMesh = new THREE.InstancedMesh(
+      this.track(new THREE.BoxGeometry(1.45, 0.08, 0.06)),
+      this.track(
+        new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          emissive: 0xffffff,
+          emissiveIntensity: 1.8,
+          metalness: 0.25,
+          roughness: 0.24,
+        })
+      ),
+      maxPanels
+    );
+    const dummy = new THREE.Object3D();
+    const panelColor = new THREE.Color();
+    const teamColor = new THREE.Color();
+    const frontOffset = new THREE.Vector3();
+    let count = 0;
+
+    const addPanel = (x: number, y: number, z: number, rotationY: number, color: number): void => {
+      if (count >= maxPanels) return;
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(0, rotationY, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      panelMesh.setMatrixAt(count, dummy.matrix);
+      panelColor.setHex(0xffffff);
+      panelMesh.setColorAt(count, panelColor);
+
+      teamColor.setHex(color);
+      frontOffset.set(0, 0, 0.14).applyEuler(dummy.rotation);
+      dummy.position.add(frontOffset);
+      dummy.updateMatrix();
+      stripMesh.setMatrixAt(count, dummy.matrix);
+      stripMesh.setColorAt(count, teamColor);
+      count++;
+    };
+
+    for (let tier = 0; tier < 3; tier++) {
+      const sideX = halfW + 2.85 + tier * 6.5;
+      const y = 3 + tier * 3.8;
+      for (const side of [-1, 1]) {
+        for (let z = -halfL + 10; z <= halfL - 10; z += 19) {
+          addPanel(
+            side * sideX,
+            y,
+            z,
+            side < 0 ? Math.PI / 2 : -Math.PI / 2,
+            z < 0 ? 0x269cff : 0xff8236
+          );
+        }
+      }
+    }
+
+    for (let tier = 0; tier < 3; tier++) {
+      const zOffset = halfL + 10.85 + tier * 6.5;
+      const y = 6 + tier * 3.8;
+      for (const end of [-1, 1]) {
+        for (let x = -halfW + 10; x <= halfW - 10; x += 21) {
+          addPanel(x, y, end * zOffset, end < 0 ? 0 : Math.PI, end < 0 ? 0x269cff : 0xff8236);
+        }
+      }
+    }
+
+    panelMesh.count = count;
+    stripMesh.count = count;
+    panelMesh.instanceMatrix.needsUpdate = true;
+    stripMesh.instanceMatrix.needsUpdate = true;
+    if (panelMesh.instanceColor) panelMesh.instanceColor.needsUpdate = true;
+    if (stripMesh.instanceColor) stripMesh.instanceColor.needsUpdate = true;
+    panelMesh.computeBoundingSphere();
+    stripMesh.computeBoundingSphere();
+    this.group.add(panelMesh, stripMesh);
   }
 
   private buildLighting(): void {

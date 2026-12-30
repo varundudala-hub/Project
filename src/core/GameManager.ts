@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
@@ -72,6 +73,67 @@ const interpolateRigidBodySnapshot = (
   };
 };
 
+const SPEED_BLUR_SHADER = {
+  uniforms: {
+    tDiffuse: { value: null },
+    strength: { value: 0 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float strength;
+    varying vec2 vUv;
+    void main() {
+      vec4 center = texture2D(tDiffuse, vUv);
+      if (strength < 0.0001) {
+        gl_FragColor = center;
+        return;
+      }
+      vec2 radial = vUv - vec2(0.5);
+      float edge = smoothstep(0.08, 0.72, length(radial));
+      vec2 offset = normalize(radial + vec2(0.00001)) * strength * edge;
+      vec4 color = center * 0.52;
+      color += texture2D(tDiffuse, vUv + offset) * 0.20;
+      color += texture2D(tDiffuse, vUv - offset) * 0.20;
+      color += texture2D(tDiffuse, vUv + offset * 2.0) * 0.04;
+      color += texture2D(tDiffuse, vUv - offset * 2.0) * 0.04;
+      gl_FragColor = color;
+    }
+  `,
+};
+
+const COLOR_GRADE_SHADER = {
+  uniforms: {
+    tDiffuse: { value: null },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    varying vec2 vUv;
+    void main() {
+      vec4 source = texture2D(tDiffuse, vUv);
+      float luminance = dot(source.rgb, vec3(0.2126, 0.7152, 0.0722));
+      vec3 graded = mix(vec3(luminance), source.rgb, 1.08);
+      graded = (graded - 0.5) * 1.06 + 0.5;
+      graded.r += smoothstep(0.42, 0.92, luminance) * 0.025;
+      graded.b += (1.0 - smoothstep(0.12, 0.78, luminance)) * 0.018;
+      gl_FragColor = vec4(max(graded, vec3(0.0)), source.a);
+    }
+  `,
+};
+
 const TRAINING_DRILLS: TrainingDrill[] = [
   {
     id: 'striker_1',
@@ -130,6 +192,7 @@ export class GameManager {
   private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private speedBlurPass: ShaderPass | null = null;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private scene: THREE.Scene;
   private threeCamera: THREE.PerspectiveCamera;
@@ -221,7 +284,7 @@ export class GameManager {
     this.renderer.toneMappingExposure = 1.1;
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0x091426, 0.0018);
+    this.scene.fog = new THREE.FogExp2(0x091426, 0.002);
 
     this.createStadiumEnvironment();
 
@@ -253,11 +316,14 @@ export class GameManager {
       this.composer.addPass(new RenderPass(this.scene, this.threeCamera));
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(window.innerWidth, window.innerHeight),
-        0.42,
-        0.45,
-        0.84
+        0.56,
+        0.52,
+        0.78
       );
       this.composer.addPass(this.bloomPass);
+      this.speedBlurPass = new ShaderPass(SPEED_BLUR_SHADER);
+      this.composer.addPass(this.speedBlurPass);
+      this.composer.addPass(new ShaderPass(COLOR_GRADE_SHADER));
       this.composer.addPass(new OutputPass());
     }
 
@@ -377,7 +443,7 @@ export class GameManager {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.envRenderTarget = pmrem.fromEquirectangular(environment);
     this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.82;
+    this.scene.environmentIntensity = 0.92;
     environment.dispose();
     pmrem.dispose();
   }
@@ -1578,6 +1644,14 @@ export class GameManager {
   private renderScene(): void {
     if (!this.localSecondCar) {
       if (this.composer && this.garageManager.settings.quality === 'high') {
+        const speed = this.playerCar?.speed ?? 0;
+        const boostBlur = this.playerCar?.isBoosting ? 0.0007 : 0;
+        if (this.speedBlurPass) {
+          this.speedBlurPass.uniforms.strength.value = Math.min(
+            0.0055,
+            Math.max(0, speed - 26) * 0.00008 + boostBlur
+          );
+        }
         this.composer.render();
       } else {
         this.renderer.render(this.scene, this.threeCamera);
