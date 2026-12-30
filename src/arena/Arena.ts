@@ -3,6 +3,9 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { ArenaDimensions, Team } from '../types/game';
 import { COLLISION_GROUP, makeCollisionGroups, PhysicsManager } from '../core/PhysicsManager';
 
+import { createSurface, Surface, SurfaceKind } from '../graphics/surfaces';
+import { buildAtmosphere, buildStadiumGreebles, buildTerrain } from '../graphics/scenery';
+
 export const ARENA_DIMS: ArenaDimensions = {
   length: 128,
   width: 88,
@@ -19,12 +22,9 @@ export class Arena {
   public blueGoalSensorHandle = -1;
   public orangeGoalSensorHandle = -1;
 
-  private spectatorMesh: THREE.InstancedMesh | null = null;
-  private spectatorCount = 0;
-  private spectatorBaseColors: THREE.Color[] = [];
-  private spectatorBasePositions: THREE.Vector3[] = [];
-  private spectatorPhases: number[] = [];
-  private readonly spectatorDummy = new THREE.Object3D();
+  private readonly crowdUniforms = { uTime: { value: 0 }, uCheer: { value: 0 } };
+  private dustMaterial!: THREE.ShaderMaterial;
+  private readonly lowDetail = window.matchMedia('(pointer: coarse)').matches;
   private blueGoalLight!: THREE.PointLight;
   private orangeGoalLight!: THREE.PointLight;
   private ledBannerMatBlue!: THREE.MeshBasicMaterial;
@@ -43,6 +43,13 @@ export class Arena {
   private track<T extends { dispose: () => void }>(item: T): T {
     this.disposables.push(item);
     return item;
+  }
+
+  private surface(kind: SurfaceKind, repeatX = 1, repeatY = 1): Surface {
+    const surface = createSurface(kind, repeatX, repeatY);
+    this.track(surface.normalMap);
+    this.track(surface.roughnessMap);
+    return surface;
   }
 
   private createPitchTextures(): {
@@ -368,7 +375,14 @@ export class Arena {
             col = mix(col, topColor, smoothstep(0.32, 0.88, h));
             float star = step(0.9965, hash(floor(dir * 260.0)));
             col += vec3(0.7, 0.88, 1.0) * star * smoothstep(0.15, 0.65, h);
+            float cloud = sin(dir.x * 5.0 + sin(dir.z * 7.0)) * sin(dir.y * 9.0 + sin(dir.x * 11.0))
+              * sin(dir.z * 6.0 + dir.y * 4.0);
+            col += mix(vec3(0.16, 0.04, 0.3), vec3(0.02, 0.2, 0.3), step(0.0, dir.x))
+              * smoothstep(0.02, 0.75, cloud) * smoothstep(0.04, 0.3, h);
+            col += vec3(0.1, 0.22, 0.34) * pow(1.0 - h, 9.0);
             gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
           }
         `,
       })
@@ -385,6 +399,13 @@ export class Arena {
     this.group.add(outerFloor);
 
     this.buildDistantSkyline();
+    buildTerrain(this.group, (item) => this.track(item));
+    this.dustMaterial = buildAtmosphere(
+      this.group,
+      this.dims,
+      (item) => this.track(item),
+      this.lowDetail ? 350 : 1400
+    );
 
     // 2. Playing Field Pitch
     const {
@@ -397,8 +418,8 @@ export class Arena {
       new THREE.MeshStandardMaterial({
         map: pitchTex,
         roughnessMap: pitchRough,
-        bumpMap: pitchDisplacement,
-        bumpScale: 0.055,
+        normalMap: this.surface('turf', 11, 16).normalMap,
+        normalScale: new THREE.Vector2(0.35, 0.35),
         displacementMap: pitchDisplacement,
         displacementScale: 0.06,
         displacementBias: -0.03,
@@ -414,9 +435,10 @@ export class Arena {
     // 3. Perimeter Glass Walls + Exact Flush 45° Corner/Wall Bevel Ramps (1:1 with physics!)
     const apronMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x102238,
-        roughness: 0.35,
-        metalness: 0.6,
+        color: 0x1c3656,
+        roughness: 0.55,
+        metalness: 0.82,
+        ...this.surface('plating', 2, 12),
       })
     );
     this.ledBannerMatBlue = this.track(new THREE.MeshBasicMaterial({ color: 0x1b8cff }));
@@ -585,6 +607,13 @@ export class Arena {
     // 5. Stadium Seating & Lighting
     this.buildStadiumSeating();
     this.buildGreebles();
+    buildStadiumGreebles(
+      this.group,
+      this.dims,
+      this.surface('plating'),
+      (item) => this.track(item),
+      this.lowDetail ? 0.45 : 1
+    );
     this.buildLighting();
   }
 
@@ -710,7 +739,12 @@ export class Arena {
     const halfW = width / 2;
 
     const standMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x0d1527, roughness: 0.8, metalness: 0.3 })
+      new THREE.MeshStandardMaterial({
+        color: 0x17233c,
+        roughness: 0.9,
+        metalness: 0.55,
+        ...this.surface('plating', 3, 14),
+      })
     );
 
     for (let tier = 0; tier < 3; tier++) {
@@ -741,46 +775,7 @@ export class Arena {
       this.group.add(orangeEnd);
     }
 
-    const dotGeo = this.track(new THREE.BoxGeometry(0.95, 1.35, 0.95));
-    const dotMat = this.track(new THREE.MeshBasicMaterial({ color: 0xffffff }));
-    const maxSpecs = 640;
-    this.spectatorMesh = new THREE.InstancedMesh(dotGeo, dotMat, maxSpecs);
-
-    const dummy = this.spectatorDummy;
-    const color = new THREE.Color();
-    let idx = 0;
-
-    for (let tier = 0; tier < 3; tier++) {
-      const y = 5.4 + tier * 3.8;
-      const xOffset = halfW + 6.5 + tier * 6.5;
-      for (let z = -halfL + 4; z <= halfL - 4; z += 4.2) {
-        if (idx + 2 > maxSpecs) break;
-        for (const side of [-1, 1]) {
-          dummy.position.set(side * xOffset, y, z + (Math.random() - 0.5) * 1.2);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          this.spectatorMesh.setMatrixAt(idx, dummy.matrix);
-          this.spectatorBasePositions.push(dummy.position.clone());
-          this.spectatorPhases.push(Math.random() * Math.PI * 2);
-
-          if (z < 0) {
-            color.setHex(Math.random() > 0.25 ? 0x2496ff : 0xffffff);
-          } else {
-            color.setHex(Math.random() > 0.25 ? 0xff7724 : 0xffffff);
-          }
-          this.spectatorBaseColors.push(color.clone());
-          this.spectatorMesh.setColorAt(idx, color);
-          idx++;
-        }
-      }
-    }
-
-    this.spectatorCount = idx;
-    this.spectatorMesh.count = idx;
-    this.spectatorMesh.instanceMatrix.needsUpdate = true;
-    if (this.spectatorMesh.instanceColor) this.spectatorMesh.instanceColor.needsUpdate = true;
-    this.group.add(this.spectatorMesh);
+    this.buildCrowd();
 
     const towerGeo = this.track(new THREE.BoxGeometry(3.2, 46, 3.2));
     const towerMat = this.track(
@@ -823,6 +818,50 @@ export class Arena {
       beam.lookAt(tx * 0.25, 0, tz * 0.35);
       this.group.add(beam);
     }
+  }
+
+  /** Spectators are a single instanced draw call, animated entirely on the GPU. */
+  private buildCrowd(): void {
+    const halfL = this.dims.length / 2;
+    const halfW = this.dims.width / 2;
+    const spacing = this.lowDetail ? 3.2 : 1.35;
+    const seats: Array<[number, number, number]> = [];
+    for (let tier = 0; tier < 3; tier++) {
+      for (const side of [-1, 1]) {
+        for (let z = -halfL + 2; z <= halfL - 2; z += spacing) {
+          seats.push([side * (halfW + 6.5 + tier * 6.5), 5.3 + tier * 3.8, z]);
+        }
+        for (let x = -halfW + 2; x <= halfW - 2; x += spacing) {
+          seats.push([x, 8.3 + tier * 3.8, side * (halfL + 14 + tier * 6.5)]);
+        }
+      }
+    }
+
+    const geometry = this.track(new THREE.CapsuleGeometry(0.34, 0.62, 3, 8));
+    const material = this.track(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    material.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, this.crowdUniforms);
+      shader.vertexShader = `uniform float uTime;\nuniform float uCheer;\n${shader.vertexShader}`.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float phase = instanceMatrix[3].x * 1.7 + instanceMatrix[3].z * 2.3;
+        float jump = max(0.0, sin(uTime * mix(2.4, 14.0, uCheer) + phase));
+        transformed.y += jump * mix(0.12, 0.75, uCheer);`
+      );
+    };
+
+    const crowd = new THREE.InstancedMesh(geometry, material, seats.length);
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    seats.forEach(([x, y, z], i) => {
+      dummy.position.set(x, y + Math.random() * 0.2, z);
+      dummy.updateMatrix();
+      crowd.setMatrixAt(i, dummy.matrix);
+      color.setHex(Math.random() > 0.2 ? (z < 0 ? 0x2496ff : 0xff7724) : 0xffffff);
+      crowd.setColorAt(i, color.multiplyScalar(0.35 + Math.random() * 0.75));
+    });
+    crowd.computeBoundingSphere();
+    this.group.add(crowd);
   }
 
   private buildGreebles(): void {
@@ -908,6 +947,7 @@ export class Arena {
     for (const end of [-1, 1]) {
       const z = end * (halfL - 0.7);
       for (let x = -halfW + 12; x <= halfW - 12; x += 16) {
+        if (Math.abs(x) < this.dims.goalWidth / 2 + 3.5) continue; // keep the goal mouth clear
         addPanel(x, 6.2, z, end < 0 ? 0 : Math.PI, end < 0 ? 0x269cff : 0xff8236);
       }
     }
@@ -1122,29 +1162,9 @@ export class Arena {
     this.blueGoalLight.intensity = goalPulse;
     this.orangeGoalLight.intensity = goalPulse;
 
-    if (!this.spectatorMesh) return;
-    const pulse = isGoalCelebrating
-      ? 1.55 + Math.sin(timeSec * 18) * 0.5
-      : 0.88 + Math.sin(timeSec * 3.5) * 0.14;
-    const temp = new THREE.Color();
-    const dummy = this.spectatorDummy;
-    for (let i = 0; i < this.spectatorCount; i++) {
-      const base = this.spectatorBaseColors[i];
-      const wave = isGoalCelebrating ? 0.65 + 0.4 * Math.sin(timeSec * 16 + i * 0.4) : 1.0;
-      temp.copy(base).multiplyScalar(pulse * wave);
-      this.spectatorMesh.setColorAt(i, temp);
-
-      const cheer = Math.max(0, Math.sin(timeSec * (isGoalCelebrating ? 15 : 2.4) + this.spectatorPhases[i]));
-      dummy.position.copy(this.spectatorBasePositions[i]);
-      dummy.position.y += cheer * (isGoalCelebrating ? 0.42 : 0.08);
-      dummy.scale.set(1, 1 + cheer * (isGoalCelebrating ? 0.32 : 0.06), 1);
-      dummy.updateMatrix();
-      this.spectatorMesh.setMatrixAt(i, dummy.matrix);
-    }
-    this.spectatorMesh.instanceMatrix.needsUpdate = true;
-    if (this.spectatorMesh.instanceColor) {
-      this.spectatorMesh.instanceColor.needsUpdate = true;
-    }
+    this.crowdUniforms.uTime.value = timeSec;
+    this.crowdUniforms.uCheer.value = isGoalCelebrating ? 1 : 0;
+    this.dustMaterial.uniforms.uTime.value = timeSec;
   }
 
   public dispose(): void {

@@ -1,9 +1,4 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   AIDifficulty,
   CarBodyId,
@@ -15,6 +10,8 @@ import {
   TrainingDrill,
 } from '../types/game';
 import { ARENA_DIMS, Arena } from '../arena/Arena';
+import { PostFX } from '../graphics/postfx';
+import { createStadiumEnvironment } from '../graphics/environment';
 import { PhysicsManager } from './PhysicsManager';
 import { AudioManager } from './AudioManager';
 import { ParticleManager } from './ParticleManager';
@@ -73,67 +70,6 @@ const interpolateRigidBodySnapshot = (
   };
 };
 
-const SPEED_BLUR_SHADER = {
-  uniforms: {
-    tDiffuse: { value: null },
-    strength: { value: 0 },
-  },
-  vertexShader: `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: `
-    uniform sampler2D tDiffuse;
-    uniform float strength;
-    varying vec2 vUv;
-    void main() {
-      vec4 center = texture2D(tDiffuse, vUv);
-      if (strength < 0.0001) {
-        gl_FragColor = center;
-        return;
-      }
-      vec2 radial = vUv - vec2(0.5);
-      float edge = smoothstep(0.08, 0.72, length(radial));
-      vec2 offset = normalize(radial + vec2(0.00001)) * strength * edge;
-      vec4 color = center * 0.52;
-      color += texture2D(tDiffuse, vUv + offset) * 0.20;
-      color += texture2D(tDiffuse, vUv - offset) * 0.20;
-      color += texture2D(tDiffuse, vUv + offset * 2.0) * 0.04;
-      color += texture2D(tDiffuse, vUv - offset * 2.0) * 0.04;
-      gl_FragColor = color;
-    }
-  `,
-};
-
-const COLOR_GRADE_SHADER = {
-  uniforms: {
-    tDiffuse: { value: null },
-  },
-  vertexShader: `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: `
-    uniform sampler2D tDiffuse;
-    varying vec2 vUv;
-    void main() {
-      vec4 source = texture2D(tDiffuse, vUv);
-      float luminance = dot(source.rgb, vec3(0.2126, 0.7152, 0.0722));
-      vec3 graded = mix(vec3(luminance), source.rgb, 1.18);
-      graded = (graded - 0.5) * 1.12 + 0.5;
-      graded += vec3(0.0, 0.025, 0.075) * (1.0 - smoothstep(0.08, 0.72, luminance));
-      graded += vec3(0.055, 0.018, 0.0) * smoothstep(0.48, 0.94, luminance);
-      gl_FragColor = vec4(max(graded, vec3(0.0)), source.a);
-    }
-  `,
-};
-
 const TRAINING_DRILLS: TrainingDrill[] = [
   {
     id: 'striker_1',
@@ -190,9 +126,7 @@ const TRAINING_DRILLS: TrainingDrill[] = [
 export class GameManager {
   private canvas: HTMLCanvasElement;
   private renderer: THREE.WebGLRenderer;
-  private composer: EffectComposer | null = null;
-  private bloomPass: UnrealBloomPass | null = null;
-  private speedBlurPass: ShaderPass | null = null;
+  private postFx: PostFX | null = null;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private scene: THREE.Scene;
   private threeCamera: THREE.PerspectiveCamera;
@@ -286,7 +220,9 @@ export class GameManager {
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0x091426, 0.0027);
 
-    this.createStadiumEnvironment();
+    this.envRenderTarget = createStadiumEnvironment(this.renderer);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.9;
 
     this.threeCamera = new THREE.PerspectiveCamera(
       this.garageManager.settings.cameraFov,
@@ -309,22 +245,8 @@ export class GameManager {
     );
 
     if (!this.isTouchDevice) {
-      // Keep the post-processing pass on desktop; mobile renders directly for a steadier frame rate.
-      this.composer = new EffectComposer(this.renderer);
-      this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      this.composer.setSize(window.innerWidth, window.innerHeight);
-      this.composer.addPass(new RenderPass(this.scene, this.threeCamera));
-      this.bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(window.innerWidth, window.innerHeight),
-        0.92,
-        0.68,
-        0.68
-      );
-      this.composer.addPass(this.bloomPass);
-      this.speedBlurPass = new ShaderPass(SPEED_BLUR_SHADER);
-      this.composer.addPass(this.speedBlurPass);
-      this.composer.addPass(new ShaderPass(COLOR_GRADE_SHADER));
-      this.composer.addPass(new OutputPass());
+      // Post-processing is desktop only; mobile renders directly for a steadier frame rate.
+      this.postFx = new PostFX(this.renderer, this.scene, this.threeCamera);
     }
 
     this.ui = new UIManager(this.garageManager.customization, this.garageManager.settings, {
@@ -361,91 +283,6 @@ export class GameManager {
         this.audio.playUiClick();
       },
     });
-  }
-
-  private createStadiumEnvironment(): void {
-    const width = 512;
-    const height = 256;
-    const data = new Float32Array(width * height * 4);
-    const tau = Math.PI * 2;
-
-    for (let y = 0; y < height; y++) {
-      const v = y / height;
-      for (let x = 0; x < width; x++) {
-        const u = x / width;
-        const i = (y * width + x) * 4;
-        let r: number;
-        let g: number;
-        let b: number;
-
-        if (v < 0.46) {
-          const t = v / 0.46;
-          r = 0.012 + t * 0.025;
-          g = 0.018 + t * 0.055;
-          b = 0.045 + t * 0.13;
-        } else if (v < 0.54) {
-          const t = (v - 0.46) / 0.08;
-          r = 0.035 + t * 0.018;
-          g = 0.073 + t * 0.012;
-          b = 0.17 - t * 0.05;
-        } else {
-          const t = (v - 0.54) / 0.46;
-          r = 0.018 + t * 0.018;
-          g = 0.075 - t * 0.025;
-          b = 0.032 + t * 0.012;
-        }
-
-        const roofline = 0.3 + Math.sin(u * tau * 6) * 0.035;
-        const roofLights = Math.sin(u * tau * 12) > -0.15;
-        if (roofLights && Math.abs(v - roofline) < 0.009) {
-          r += 5.5;
-          g += 7.0;
-          b += 9.0;
-        }
-
-        if (Math.abs(v - 0.49) < 0.006) {
-          const teamGlow = Math.sin(u * tau * 2) > 0;
-          r += teamGlow ? 2.6 : 0.18;
-          g += teamGlow ? 0.42 : 0.85;
-          b += teamGlow ? 0.08 : 3.0;
-        }
-
-        const lampPhase = (u * 8) % 1;
-        const lampU = Math.min(lampPhase, 1 - lampPhase);
-        if (lampU < 0.018 && Math.abs(v - 0.43) < 0.025) {
-          const lamp = 1 - lampU / 0.018;
-          r += 9 * lamp;
-          g += 10 * lamp;
-          b += 12 * lamp;
-        }
-
-        data[i] = r;
-        data[i + 1] = g;
-        data[i + 2] = b;
-        data[i + 3] = 1;
-      }
-    }
-
-    const environment = new THREE.DataTexture(
-      data,
-      width,
-      height,
-      THREE.RGBAFormat,
-      THREE.FloatType
-    );
-    environment.mapping = THREE.EquirectangularReflectionMapping;
-    environment.colorSpace = THREE.LinearSRGBColorSpace;
-    environment.minFilter = THREE.LinearFilter;
-    environment.magFilter = THREE.LinearFilter;
-    environment.generateMipmaps = false;
-    environment.needsUpdate = true;
-
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envRenderTarget = pmrem.fromEquirectangular(environment);
-    this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 1.08;
-    environment.dispose();
-    pmrem.dispose();
   }
 
   public async init(): Promise<void> {
@@ -1253,7 +1090,6 @@ export class GameManager {
       this.isTouchDevice ? 1.25 : 2
     );
     this.renderer.setPixelRatio(pixelRatio);
-    this.composer?.setPixelRatio(pixelRatio);
     const viewportWidth =
       this.multiplayerKind === 'local' ? window.innerWidth / 2 : window.innerWidth;
     this.threeCamera.aspect = viewportWidth / window.innerHeight;
@@ -1261,8 +1097,7 @@ export class GameManager {
     this.secondCamera.aspect = window.innerWidth / 2 / window.innerHeight;
     this.secondCamera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.composer?.setSize(window.innerWidth, window.innerHeight);
-    this.bloomPass?.setSize(window.innerWidth, window.innerHeight);
+    this.postFx?.setSize(window.innerWidth, window.innerHeight, pixelRatio);
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
@@ -1643,16 +1478,12 @@ export class GameManager {
 
   private renderScene(): void {
     if (!this.localSecondCar) {
-      if (this.composer && this.garageManager.settings.quality === 'high') {
-        const speed = this.playerCar?.speed ?? 0;
-        const boostBlur = this.playerCar?.isBoosting ? 0.0007 : 0;
-        if (this.speedBlurPass) {
-          this.speedBlurPass.uniforms.strength.value = Math.min(
-            0.0055,
-            Math.max(0, speed - 26) * 0.00008 + boostBlur
-          );
-        }
-        this.composer.render();
+      if (this.postFx && this.garageManager.settings.quality === 'high') {
+        this.postFx.render(
+          this.playerCar?.group.position ?? this.ball.mesh.position,
+          this.playerCar?.speed ?? 0,
+          this.playerCar?.isBoosting ?? false
+        );
       } else {
         this.renderer.render(this.scene, this.threeCamera);
       }
@@ -1694,7 +1525,7 @@ export class GameManager {
     this.particles.dispose();
     this.physics.dispose();
     this.audio.dispose();
-    this.composer?.dispose();
+    this.postFx?.dispose();
     this.envRenderTarget?.dispose();
     this.renderer.dispose();
   }

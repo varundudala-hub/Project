@@ -54,7 +54,7 @@ export class ParticleManager {
   private readonly particleEuler = new THREE.Euler();
 
   constructor(scene: THREE.Scene) {
-    const geom = new THREE.IcosahedronGeometry(0.42, 0);
+    const geom = new THREE.IcosahedronGeometry(0.42, 1);
     const mat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
@@ -156,7 +156,7 @@ export class ParticleManager {
         vy + (Math.random() - 0.5) * 3.2 + 1.1,
         vz + (Math.random() - 0.5) * 5.0
       );
-      p.scaleStart = i === 0 ? 0.85 : 0.52 + Math.random() * 0.35;
+      p.scaleStart = i === 0 ? 0.34 : 0.2 + Math.random() * 0.16;
       p.scaleEnd = 0.04;
       p.gravity = -1.8;
       p.color.setHex(i === 0 ? 0xffffff : i === 1 ? palette[0] : palette[1]);

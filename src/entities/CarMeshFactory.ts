@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { CarBodyId, CarCustomization, DecalId, Team, WheelStyleId } from '../types/game';
 
+import { createPlasmaMaterial, animatePlasma } from '../graphics/plasma';
+import { createSurface } from '../graphics/surfaces';
+
 export interface BuiltCarVisuals {
   root: THREE.Group;
   chassisGroup: THREE.Group;
@@ -115,8 +118,11 @@ function buildWheelMesh(
 ): THREE.Group {
   const wheelGroup = new THREE.Group();
 
+  const tread = createSurface('rubber', 6, 1);
+  track(tread.normalMap);
+  track(tread.roughnessMap);
   const tireMat = track(
-    new THREE.MeshStandardMaterial({ color: 0x12151c, roughness: 0.72, metalness: 0.18 })
+    new THREE.MeshStandardMaterial({ color: 0x12151c, roughness: 0.9, metalness: 0.18, ...tread })
   );
   const rimMat = track(
     new THREE.MeshStandardMaterial({ color: 0xd9e4f5, roughness: 0.18, metalness: 0.92 })
@@ -196,11 +202,15 @@ export function buildCarVisuals(
       reflectivity: 0.9,
     })
   );
+  const plating = createSurface('plating', 1.5, 1.5);
+  track(plating.normalMap);
+  track(plating.roughnessMap);
   const darkMetalMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x131822,
-      roughness: 0.4,
-      metalness: 0.82,
+      color: 0x1b2230,
+      roughness: 0.55,
+      metalness: 0.88,
+      ...plating,
     })
   );
   const glassMat = track(
@@ -432,15 +442,7 @@ export function buildCarVisuals(
   const flameCoreGeo = track(new THREE.ConeGeometry(0.105, 0.82, 10));
   flameCoreGeo.rotateX(-Math.PI / 2);
   flameCoreGeo.translate(0, 0, -0.42);
-  const flameCoreMat = track(
-    new THREE.MeshBasicMaterial({
-      color: 0xd8fbff,
-      transparent: true,
-      opacity: 0.92,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    })
-  );
+  const flameCoreMat = track(createPlasmaMaterial(accentNum, 0.83, true));
 
   const thrusterGlows: THREE.Mesh[] = [];
   const thrusterFlames: THREE.Mesh[] = [];
@@ -458,24 +460,18 @@ export function buildCarVisuals(
     chassisGroup.add(glow);
     thrusterGlows.push(glow);
 
-    const flameMat = track(
-      new THREE.MeshBasicMaterial({
-        color: accentNum,
-        transparent: true,
-        opacity: 0.85,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      })
-    );
+    const flameMat = track(createPlasmaMaterial(accentNum, 1.36, false));
     const flame = new THREE.Mesh(flameGeo, flameMat);
     flame.position.set(tx, 0.48, -2.5);
     flame.visible = false;
+    animatePlasma(flame);
     chassisGroup.add(flame);
     thrusterFlames.push(flame);
 
     const flameCore = new THREE.Mesh(flameCoreGeo, flameCoreMat);
     flameCore.position.set(tx, 0.48, -2.5);
     flameCore.visible = false;
+    animatePlasma(flameCore);
     chassisGroup.add(flameCore);
     thrusterFlames.push(flameCore);
   });

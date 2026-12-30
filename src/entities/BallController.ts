@@ -34,12 +34,16 @@ export class BallController {
     this.mesh = new THREE.Group();
 
     const { map, bumpMap } = this.createSoccerTextures();
-    const sphereGeo = this.track(new THREE.SphereGeometry(this.radius, 40, 28));
+    const sphereGeo = this.track(new THREE.SphereGeometry(this.radius, 192, 128));
     const sphereMat = this.track(
       new THREE.MeshPhysicalMaterial({
         map,
         bumpMap,
         bumpScale: 0.06,
+        // Sinks the panel seams into the hull without changing the collision radius.
+        displacementMap: bumpMap,
+        displacementScale: 0.11,
+        displacementBias: -0.11,
         roughness: 0.28,
         metalness: 0.52,
         clearcoat: 0.85,

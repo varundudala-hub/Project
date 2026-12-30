@@ -15,7 +15,7 @@ Hold the device horizontally (landscape) to play; phones in portrait show a rota
 
 ## Graphics
 
-High-quality desktop rendering uses a procedural image-based lighting environment, textured and displaced PBR surfaces, bright instanced stadium greebles, atmospheric light beams, HDR bloom, speed-based motion blur, and a teal-and-amber color grade. Mobile keeps the emissive lighting and instanced effects while skipping the full-screen post-processing passes.
+High-quality desktop rendering uses studio-style image-based lighting, procedural PBR normal and roughness maps, displaced surfaces, thousands of GPU-instanced greebles and spectators, a hazy sky with mountains and floating dust, plasma thruster exhaust, HDR bloom, camera motion blur, and a filmic color grade. Mobile keeps the scenery at lower density and skips the full-screen post-processing passes.
 
 ## Multiplayer
 
