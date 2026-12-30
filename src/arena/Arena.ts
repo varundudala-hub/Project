@@ -65,13 +65,13 @@ export class Arena {
     const stripes = 14;
     const stripeH = canvas.height / stripes;
     for (let i = 0; i < stripes; i++) {
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.038)' : 'rgba(0,0,0,0.08)';
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.055)' : 'rgba(0,0,0,0.08)';
       ctx.fillRect(0, i * stripeH, canvas.width, stripeH);
     }
 
-    ctx.strokeStyle = 'rgba(36, 240, 255, 0.065)';
-    ctx.lineWidth = 1.5;
-    const step = 48;
+    ctx.strokeStyle = 'rgba(68, 210, 255, 0.14)';
+    ctx.lineWidth = 2;
+    const step = 40;
     for (let y = 0; y <= canvas.height; y += step) {
       ctx.beginPath();
       ctx.moveTo(0, y);
@@ -341,7 +341,7 @@ export class Arena {
         uniforms: {
           topColor: { value: new THREE.Color(0x030714) },
           midColor: { value: new THREE.Color(0x0b1f44) },
-          horizonColor: { value: new THREE.Color(0x1b3768) },
+          horizonColor: { value: new THREE.Color(0x2d6394) },
         },
         vertexShader: `
           varying vec3 vWorldPos;
@@ -398,11 +398,11 @@ export class Arena {
         map: pitchTex,
         roughnessMap: pitchRough,
         bumpMap: pitchDisplacement,
-        bumpScale: 0.018,
+        bumpScale: 0.055,
         displacementMap: pitchDisplacement,
-        displacementScale: 0.028,
-        displacementBias: -0.014,
-        roughness: 0.54,
+        displacementScale: 0.06,
+        displacementBias: -0.03,
+        roughness: 0.48,
         metalness: 0.2,
       })
     );
@@ -793,9 +793,9 @@ export class Arena {
     beamGeo.rotateX(Math.PI / 2);
     const beamMat = this.track(
       new THREE.MeshBasicMaterial({
-        color: 0xaadfff,
+        color: 0x82dfff,
         transparent: true,
-        opacity: 0.04,
+        opacity: 0.065,
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
         depthWrite: false,
@@ -829,30 +829,34 @@ export class Arena {
     const { length, width } = this.dims;
     const halfL = length / 2;
     const halfW = width / 2;
-    const maxPanels = 64;
+    const maxPanels = 24;
     const panelMesh = new THREE.InstancedMesh(
-      this.track(new THREE.BoxGeometry(2.2, 0.78, 0.2)),
+      this.track(new THREE.BoxGeometry(7, 1.7, 0.35)),
       this.track(
-        new THREE.MeshStandardMaterial({
-          color: 0x859bb5,
+        new THREE.MeshPhysicalMaterial({
+          color: 0x263b55,
           metalness: 0.88,
-          roughness: 0.28,
+          roughness: 0.22,
+          clearcoat: 0.65,
         })
       ),
       maxPanels
     );
     const stripMesh = new THREE.InstancedMesh(
-      this.track(new THREE.BoxGeometry(1.45, 0.08, 0.06)),
+      this.track(new THREE.BoxGeometry(5.4, 0.34, 0.12)),
+      this.track(new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })),
+      maxPanels
+    );
+    const ventMesh = new THREE.InstancedMesh(
+      this.track(new THREE.BoxGeometry(0.48, 0.1, 0.06)),
       this.track(
         new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          emissive: 0xffffff,
-          emissiveIntensity: 1.8,
-          metalness: 0.25,
-          roughness: 0.24,
+          color: 0x07111e,
+          metalness: 0.6,
+          roughness: 0.52,
         })
       ),
-      maxPanels
+      maxPanels * 3
     );
     const dummy = new THREE.Object3D();
     const panelColor = new THREE.Color();
@@ -871,49 +875,55 @@ export class Arena {
       panelMesh.setColorAt(count, panelColor);
 
       teamColor.setHex(color);
-      frontOffset.set(0, 0, 0.14).applyEuler(dummy.rotation);
+      frontOffset.set(0, 0.2, 0.23).applyEuler(dummy.rotation);
       dummy.position.add(frontOffset);
       dummy.updateMatrix();
       stripMesh.setMatrixAt(count, dummy.matrix);
       stripMesh.setColorAt(count, teamColor);
+
+      for (let vent = 0; vent < 3; vent++) {
+        dummy.position.set(x, y, z);
+        dummy.rotation.set(0, rotationY, 0);
+        frontOffset.set((vent - 1) * 0.9, -0.48, 0.21).applyEuler(dummy.rotation);
+        dummy.position.add(frontOffset);
+        dummy.updateMatrix();
+        ventMesh.setMatrixAt(count * 3 + vent, dummy.matrix);
+      }
       count++;
     };
 
-    for (let tier = 0; tier < 3; tier++) {
-      const sideX = halfW + 2.85 + tier * 6.5;
-      const y = 3 + tier * 3.8;
-      for (const side of [-1, 1]) {
-        for (let z = -halfL + 10; z <= halfL - 10; z += 19) {
-          addPanel(
-            side * sideX,
-            y,
-            z,
-            side < 0 ? Math.PI / 2 : -Math.PI / 2,
-            z < 0 ? 0x269cff : 0xff8236
-          );
-        }
+    for (const side of [-1, 1]) {
+      const x = side * (halfW - 0.7);
+      for (let z = -halfL + 13; z <= halfL - 13; z += 17) {
+        addPanel(
+          x,
+          6.2,
+          z,
+          side < 0 ? Math.PI / 2 : -Math.PI / 2,
+          z < 0 ? 0x269cff : 0xff8236
+        );
       }
     }
 
-    for (let tier = 0; tier < 3; tier++) {
-      const zOffset = halfL + 10.85 + tier * 6.5;
-      const y = 6 + tier * 3.8;
-      for (const end of [-1, 1]) {
-        for (let x = -halfW + 10; x <= halfW - 10; x += 21) {
-          addPanel(x, y, end * zOffset, end < 0 ? 0 : Math.PI, end < 0 ? 0x269cff : 0xff8236);
-        }
+    for (const end of [-1, 1]) {
+      const z = end * (halfL - 0.7);
+      for (let x = -halfW + 12; x <= halfW - 12; x += 16) {
+        addPanel(x, 6.2, z, end < 0 ? 0 : Math.PI, end < 0 ? 0x269cff : 0xff8236);
       }
     }
 
     panelMesh.count = count;
     stripMesh.count = count;
+    ventMesh.count = count * 3;
     panelMesh.instanceMatrix.needsUpdate = true;
     stripMesh.instanceMatrix.needsUpdate = true;
+    ventMesh.instanceMatrix.needsUpdate = true;
     if (panelMesh.instanceColor) panelMesh.instanceColor.needsUpdate = true;
     if (stripMesh.instanceColor) stripMesh.instanceColor.needsUpdate = true;
     panelMesh.computeBoundingSphere();
     stripMesh.computeBoundingSphere();
-    this.group.add(panelMesh, stripMesh);
+    ventMesh.computeBoundingSphere();
+    this.group.add(panelMesh, stripMesh, ventMesh);
   }
 
   private buildLighting(): void {

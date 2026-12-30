@@ -125,10 +125,10 @@ const COLOR_GRADE_SHADER = {
     void main() {
       vec4 source = texture2D(tDiffuse, vUv);
       float luminance = dot(source.rgb, vec3(0.2126, 0.7152, 0.0722));
-      vec3 graded = mix(vec3(luminance), source.rgb, 1.08);
-      graded = (graded - 0.5) * 1.06 + 0.5;
-      graded.r += smoothstep(0.42, 0.92, luminance) * 0.025;
-      graded.b += (1.0 - smoothstep(0.12, 0.78, luminance)) * 0.018;
+      vec3 graded = mix(vec3(luminance), source.rgb, 1.18);
+      graded = (graded - 0.5) * 1.12 + 0.5;
+      graded += vec3(0.0, 0.025, 0.075) * (1.0 - smoothstep(0.08, 0.72, luminance));
+      graded += vec3(0.055, 0.018, 0.0) * smoothstep(0.48, 0.94, luminance);
       gl_FragColor = vec4(max(graded, vec3(0.0)), source.a);
     }
   `,
@@ -284,7 +284,7 @@ export class GameManager {
     this.renderer.toneMappingExposure = 1.1;
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0x091426, 0.002);
+    this.scene.fog = new THREE.FogExp2(0x091426, 0.0027);
 
     this.createStadiumEnvironment();
 
@@ -316,9 +316,9 @@ export class GameManager {
       this.composer.addPass(new RenderPass(this.scene, this.threeCamera));
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(window.innerWidth, window.innerHeight),
-        0.56,
-        0.52,
-        0.78
+        0.92,
+        0.68,
+        0.68
       );
       this.composer.addPass(this.bloomPass);
       this.speedBlurPass = new ShaderPass(SPEED_BLUR_SHADER);
@@ -443,7 +443,7 @@ export class GameManager {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.envRenderTarget = pmrem.fromEquirectangular(environment);
     this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.92;
+    this.scene.environmentIntensity = 1.08;
     environment.dispose();
     pmrem.dispose();
   }
