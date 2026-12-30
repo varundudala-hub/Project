@@ -23,6 +23,8 @@ export interface UIActions {
   onCreateOnlineRoom: () => void;
   onJoinOnlineRoom: (code: string) => void;
   onCancelOnlineRoom: () => void;
+  onTouchKey: (code: string, pressed: boolean) => void;
+  onPause: () => void;
   onOpenGarage: () => void;
   onCloseGarage: () => void;
   onGarageTeamToggle: (team: Team) => void;
@@ -52,6 +54,7 @@ export class UIManager {
   private settingsModalEl!: HTMLElement;
   private quitModalEl!: HTMLElement;
   private hudEl!: HTMLElement;
+  private touchControlsEl!: HTMLElement;
   private pauseEl!: HTMLElement;
   private endgameEl!: HTMLElement;
   private garageEl!: HTMLElement;
@@ -73,6 +76,7 @@ export class UIManager {
 
   private readonly boostCircumference = 2 * Math.PI * 56;
   private readonly boostMaxArc = this.boostCircumference * 0.75; // 270 deg sweep
+  private readonly touchPointers = new Map<number, { code: string; button: HTMLButtonElement }>();
 
   constructor(
     private customization: CarCustomization,
@@ -300,6 +304,25 @@ export class UIManager {
           </div>
         </div>
 
+        <div id="touch-controls" class="touch-controls" aria-label="Touch driving controls">
+          <div class="touch-dpad" aria-label="Steering and throttle">
+            <button type="button" class="touch-control touch-up" data-touch-key="KeyW" aria-label="Accelerate">UP</button>
+            <button type="button" class="touch-control touch-left" data-touch-key="KeyA" aria-label="Steer left">LEFT</button>
+            <button type="button" class="touch-control touch-right" data-touch-key="KeyD" aria-label="Steer right">RIGHT</button>
+            <button type="button" class="touch-control touch-down" data-touch-key="KeyS" aria-label="Reverse">DOWN</button>
+          </div>
+          <div class="touch-actions" aria-label="Car actions">
+            <div class="touch-action-grid">
+              <button type="button" class="touch-control touch-jump" data-touch-key="Space">JUMP</button>
+              <button type="button" class="touch-control touch-boost" data-touch-key="ShiftLeft">BOOST</button>
+              <button type="button" class="touch-control touch-drift" data-touch-key="ControlLeft">DRIFT</button>
+              <button type="button" class="touch-control touch-camera" data-touch-key="KeyC">CAM</button>
+              <button type="button" class="touch-control touch-reset" data-touch-key="KeyR">RESET</button>
+            </div>
+          </div>
+          <button id="btn-touch-pause" type="button" class="touch-control touch-pause" aria-label="Pause match">PAUSE</button>
+        </div>
+
         <div id="hud-training-bar" class="glass-panel training-bar hidden">
           <div class="training-info">
             <h4 id="training-title">DRILL 1/5</h4>
@@ -312,7 +335,7 @@ export class UIManager {
         <div id="hud-center-banner" class="center-banner"></div>
 
         <div class="hud-bottom-left">
-          <div id="hud-cam-badge" class="cam-badge">[C] CHASE CAM &nbsp;|&nbsp; [ / ] DIST</div>
+          <div id="hud-cam-badge" class="cam-badge">[C] CHASE CAM &nbsp;|&nbsp;[ / ] DIST</div>
           <div class="speed-box">
             <span id="hud-speed" class="speed-val">0</span>
             <span class="speed-unit">KM/H</span>
@@ -423,6 +446,7 @@ export class UIManager {
     this.settingsModalEl = this.q('#modal-settings');
     this.quitModalEl = this.q('#modal-quit');
     this.hudEl = this.q('#screen-hud');
+    this.touchControlsEl = this.q('#touch-controls');
     this.pauseEl = this.q('#screen-pause');
     this.endgameEl = this.q('#screen-endgame');
     this.garageEl = this.q('#screen-garage');
@@ -450,6 +474,43 @@ export class UIManager {
     if (!el) throw new Error(`Element not found: ${sel}`);
     return el as HTMLElement;
   }
+
+  private onTouchPointerDown = (event: PointerEvent): void => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const button = target.closest<HTMLButtonElement>('button[data-touch-key]');
+    const code = button?.dataset.touchKey;
+    if (!button || !code || this.touchPointers.has(event.pointerId)) return;
+
+    event.preventDefault();
+    button.setPointerCapture(event.pointerId);
+    this.touchPointers.set(event.pointerId, { code, button });
+    button.classList.add('is-active');
+    this.actions.onTouchKey(code, true);
+  };
+
+  private onTouchPointerEnd = (event: PointerEvent): void => {
+    const active = this.touchPointers.get(event.pointerId);
+    if (!active) return;
+
+    this.touchPointers.delete(event.pointerId);
+    if (![...this.touchPointers.values()].some(({ button }) => button === active.button)) {
+      active.button.classList.remove('is-active');
+    }
+    if (![...this.touchPointers.values()].some(({ code }) => code === active.code)) {
+      this.actions.onTouchKey(active.code, false);
+    }
+  };
+
+  private releaseTouchControls = (): void => {
+    const releasedCodes = new Set<string>();
+    for (const { code, button } of this.touchPointers.values()) {
+      releasedCodes.add(code);
+      button.classList.remove('is-active');
+    }
+    this.touchPointers.clear();
+    releasedCodes.forEach((code) => this.actions.onTouchKey(code, false));
+  };
 
   private bindEvents(): void {
     // Main Menu
@@ -514,6 +575,14 @@ export class UIManager {
       this.actions.onClickSound();
       const code = (this.q('#room-code') as HTMLInputElement).value.trim().toUpperCase();
       this.actions.onJoinOnlineRoom(code);
+    };
+    this.touchControlsEl.addEventListener('pointerdown', this.onTouchPointerDown);
+    window.addEventListener('pointerup', this.onTouchPointerEnd);
+    window.addEventListener('pointercancel', this.onTouchPointerEnd);
+    window.addEventListener('blur', this.releaseTouchControls);
+    this.q('#btn-touch-pause').onclick = () => {
+      this.actions.onClickSound();
+      this.actions.onPause();
     };
     this.playModalEl.querySelectorAll('[data-mode]').forEach((btn) => {
       (btn as HTMLElement).onclick = () => {
@@ -797,7 +866,12 @@ export class UIManager {
     const offset = this.boostMaxArc * (1 - boostVal / 100);
     this.boostArcEl.style.strokeDashoffset = String(offset);
 
-    this.camBadgeEl.textContent = `[C] ${ballCamOn ? 'BALL CAM ON' : 'CHASE CAM'} | [ / ] DIST`;
+    const cameraLabel = ballCamOn ? 'BALL CAM ON' : 'CHASE CAM';
+    const touchLayout = window.innerWidth <= 900 || navigator.maxTouchPoints > 0;
+    const cameraHint = touchLayout ? cameraLabel : `[C] ${cameraLabel} | [ / ] DIST`;
+    if (this.camBadgeEl.textContent !== cameraHint) {
+      this.camBadgeEl.textContent = cameraHint;
+    }
     this.camBadgeEl.classList.toggle('ballcam-on', ballCamOn);
   }
 

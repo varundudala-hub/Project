@@ -9,6 +9,10 @@ npm run dev
 
 The development command starts the Vite app on port `5173` and the multiplayer room server on port `5174`.
 
+## Mobile controls
+
+Portrait orientation is the recommended layout. In a match, use the left-side pad to steer and accelerate/reverse; the right-side buttons handle jump, boost, drift, camera, and reset. Pause is in the upper-right corner. Touch devices use a lower render resolution and skip real-time shadows and bloom to help maintain frame rate.
+
 ## Multiplayer
 
 - **Local split-screen:** choose **Multiplayer → Local Split-Screen**. Player 1 uses WASD, Space, left Shift, and left Ctrl. Player 2 uses the arrow keys, Enter, right Shift, and right Ctrl.

@@ -135,6 +135,7 @@ export class GameManager {
 
   // Input state
   private keys = new Set<string>();
+  private touchKeys = new Set<string>();
   private jumpQueued = false;
   private secondJumpQueued = false;
 
@@ -143,6 +144,7 @@ export class GameManager {
   private lastTime = 0;
   private elapsedSec = 0;
   private disposed = false;
+  private isTouchDevice = false;
 
   // Reusable scratch vectors
   private readonly tmpCarPos = new THREE.Vector3();
@@ -156,6 +158,8 @@ export class GameManager {
     const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
     if (!canvas) throw new Error('Missing #game-canvas');
     this.canvas = canvas;
+    this.isTouchDevice =
+      window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 
     this.garageManager = new GarageManager();
     this.audio = new AudioManager(this.garageManager.settings);
@@ -167,9 +171,11 @@ export class GameManager {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio || 1, this.isTouchDevice ? 1.25 : 2)
+    );
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = !this.isTouchDevice;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.1;
@@ -199,19 +205,21 @@ export class GameManager {
       this.garageManager.settings
     );
 
-    // Subtle bloom post-processing for neon arena ribs, goal frames, orbs, and boost flames
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.composer.setSize(window.innerWidth, window.innerHeight);
-    this.composer.addPass(new RenderPass(this.scene, this.threeCamera));
-    this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.42,
-      0.45,
-      0.84
-    );
-    this.composer.addPass(this.bloomPass);
-    this.composer.addPass(new OutputPass());
+    if (!this.isTouchDevice) {
+      // Keep the post-processing pass on desktop; mobile renders directly for a steadier frame rate.
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this.composer.setSize(window.innerWidth, window.innerHeight);
+      this.composer.addPass(new RenderPass(this.scene, this.threeCamera));
+      this.bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(window.innerWidth, window.innerHeight),
+        0.42,
+        0.45,
+        0.84
+      );
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
+    }
 
     this.ui = new UIManager(this.garageManager.customization, this.garageManager.settings, {
       onStartMatch: (mode, diff) => this.startMatch(mode, diff),
@@ -219,6 +227,8 @@ export class GameManager {
       onCreateOnlineRoom: () => this.connectToRoom({ type: 'create' }),
       onJoinOnlineRoom: (code) => this.connectToRoom({ type: 'join', code }),
       onCancelOnlineRoom: () => this.cancelOnlineRoom(),
+      onTouchKey: (code, pressed) => this.onTouchKey(code, pressed),
+      onPause: () => this.pauseGame(),
       onOpenGarage: () => this.openGarage(),
       onCloseGarage: () => this.closeGarage(),
       onGarageTeamToggle: (team) => {
@@ -1014,19 +1024,19 @@ export class GameManager {
   }
 
   private readPlayerInput(): CarInput {
-    const w = this.keys.has('KeyW') || this.keys.has('ArrowUp');
-    const s = this.keys.has('KeyS') || this.keys.has('ArrowDown');
-    const a = this.keys.has('KeyA') || this.keys.has('ArrowLeft');
-    const d = this.keys.has('KeyD') || this.keys.has('ArrowRight');
-    const q = this.keys.has('KeyQ');
-    const e = this.keys.has('KeyE');
-    const space = this.keys.has('Space');
+    const w = this.isControlKeyDown('KeyW') || this.isControlKeyDown('ArrowUp');
+    const s = this.isControlKeyDown('KeyS') || this.isControlKeyDown('ArrowDown');
+    const a = this.isControlKeyDown('KeyA') || this.isControlKeyDown('ArrowLeft');
+    const d = this.isControlKeyDown('KeyD') || this.isControlKeyDown('ArrowRight');
+    const q = this.isControlKeyDown('KeyQ');
+    const e = this.isControlKeyDown('KeyE');
+    const space = this.isControlKeyDown('Space');
     const shift =
-      this.keys.has('ShiftLeft') ||
-      (this.multiplayerKind !== 'local' && this.keys.has('ShiftRight'));
+      this.isControlKeyDown('ShiftLeft') ||
+      (this.multiplayerKind !== 'local' && this.isControlKeyDown('ShiftRight'));
     const ctrl =
-      this.keys.has('ControlLeft') ||
-      (this.multiplayerKind !== 'local' && this.keys.has('ControlRight'));
+      this.isControlKeyDown('ControlLeft') ||
+      (this.multiplayerKind !== 'local' && this.isControlKeyDown('ControlRight'));
 
     const throttle = (w ? 1 : 0) - (s ? 1 : 0);
     const steer = (a ? 1 : 0) - (d ? 1 : 0);
@@ -1072,13 +1082,24 @@ export class GameManager {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
     window.addEventListener('wheel', this.onWheel, { passive: true });
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
   }
 
+  private isControlKeyDown(code: string): boolean {
+    return this.keys.has(code) || this.touchKeys.has(code);
+  }
+
   private onResize = (): void => {
+    const pixelRatio = Math.min(
+      window.devicePixelRatio || 1,
+      this.isTouchDevice ? 1.25 : 2
+    );
+    this.renderer.setPixelRatio(pixelRatio);
+    this.composer?.setPixelRatio(pixelRatio);
     const viewportWidth =
       this.multiplayerKind === 'local' ? window.innerWidth / 2 : window.innerWidth;
     this.threeCamera.aspect = viewportWidth / window.innerHeight;
@@ -1114,34 +1135,11 @@ export class GameManager {
     }
 
     if (e.code === 'KeyC' && !e.repeat) {
-      if (
-        this.scoreManager.phase === 'playing' ||
-        this.scoreManager.phase === 'overtime' ||
-        this.scoreManager.phase === 'countdown'
-      ) {
-        this.cameraController.toggleBallCam();
-      }
+      this.toggleBallCam();
     }
 
     if (e.code === 'KeyR' && !e.repeat) {
-      if (this.scoreManager.phase === 'playing' || this.scoreManager.phase === 'overtime') {
-        if (this.currentMode === 'training') {
-          this.applyTrainingDrill(this.currentDrillIndex);
-        } else if (this.currentMode === 'freeplay') {
-          this.playerCar?.resetTo(0, 0.85, -28, 0, 100);
-          this.ball.resetTo(0, this.ball.radius + 0.2, 0);
-        } else if (this.playerCar) {
-          // Upright / recover car in place during match
-          this.playerCar.getPosition(this.tmpCarPos);
-          this.playerCar.resetTo(
-            THREE.MathUtils.clamp(this.tmpCarPos.x, -36, 36),
-            1.4,
-            THREE.MathUtils.clamp(this.tmpCarPos.z, -56, 56),
-            this.tmpCarPos.z > 0 ? Math.PI : 0,
-            this.playerCar.boost
-          );
-        }
-      }
+      this.resetPlayerCar();
     }
 
     if (e.code === 'BracketLeft') {
@@ -1163,6 +1161,57 @@ export class GameManager {
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
   };
+
+  private onTouchKey(code: string, pressed: boolean): void {
+    if (pressed) {
+      if (this.touchKeys.has(code)) return;
+      this.touchKeys.add(code);
+      this.audio.unlock();
+      if (code === 'Space') this.jumpQueued = true;
+      if (code === 'KeyC') this.toggleBallCam();
+      if (code === 'KeyR') this.resetPlayerCar();
+    } else {
+      this.touchKeys.delete(code);
+    }
+  }
+
+  private onWindowBlur = (): void => {
+    this.keys.clear();
+    this.touchKeys.clear();
+    this.jumpQueued = false;
+    this.secondJumpQueued = false;
+  };
+
+  private toggleBallCam(): void {
+    if (
+      this.scoreManager.phase === 'playing' ||
+      this.scoreManager.phase === 'overtime' ||
+      this.scoreManager.phase === 'countdown'
+    ) {
+      this.cameraController.toggleBallCam();
+    }
+  }
+
+  private resetPlayerCar(): void {
+    if (this.scoreManager.phase !== 'playing' && this.scoreManager.phase !== 'overtime') {
+      return;
+    }
+    if (this.currentMode === 'training') {
+      this.applyTrainingDrill(this.currentDrillIndex);
+    } else if (this.currentMode === 'freeplay') {
+      this.playerCar?.resetTo(0, 0.85, -28, 0, 100);
+      this.ball.resetTo(0, this.ball.radius + 0.2, 0);
+    } else if (this.playerCar) {
+      this.playerCar.getPosition(this.tmpCarPos);
+      this.playerCar.resetTo(
+        THREE.MathUtils.clamp(this.tmpCarPos.x, -36, 36),
+        1.4,
+        THREE.MathUtils.clamp(this.tmpCarPos.z, -56, 56),
+        this.tmpCarPos.z > 0 ? Math.PI : 0,
+        this.playerCar.boost
+      );
+    }
+  }
 
   private onWheel = (e: WheelEvent): void => {
     if (
@@ -1405,7 +1454,11 @@ export class GameManager {
           );
         }
 
-        const throttleActive = this.keys.has('KeyW') ? 1 : this.keys.has('KeyS') ? -1 : 0;
+        const throttleActive = this.isControlKeyDown('KeyW')
+          ? 1
+          : this.isControlKeyDown('KeyS')
+            ? -1
+            : 0;
         this.audio.updateCarAudio(
           Math.min(1, this.playerCar.speed / 58),
           controlsEnabled ? throttleActive : 0,
@@ -1459,6 +1512,7 @@ export class GameManager {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
     window.removeEventListener('wheel', this.onWheel);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
