@@ -180,6 +180,7 @@ export class GameManager {
   private readonly gamepads = new GamepadInput();
   private readonly gamepadMenu = new GamepadMenu();
   private padJumpQueued = [false, false];
+  private padGuideUntil = 0;
   private lastThrottle = 0;
   private qualityLevel = 0; // 0 = best; each step is cheaper
   private frameSamples = 0;
@@ -1091,22 +1092,39 @@ export class GameManager {
       phase === 'overtime' ||
       phase === 'countdown' ||
       phase === 'goal_scored';
-    [0, 1].forEach((index) => {
-      const pad = this.gamepads.get(index);
+    const paused = phase === 'paused';
+    const pads = [0, 1].map((index) => this.gamepads.get(index));
+    pads.forEach((pad, index) => {
       if (!pad) return;
       if (pad.pressed.some(Boolean)) this.audio.unlock();
-      if (driving) {
-        if (pad.pressed[PAD.A]) this.padJumpQueued[index] = true;
-        if (index === 0) {
-          if (pad.pressed[PAD.Y]) this.toggleBallCam();
-          if (pad.pressed[PAD.BACK]) this.resetPlayerCar();
-          if (pad.pressed[PAD.START]) this.pauseGame();
-        }
-      } else if (index === 0) {
-        if (phase === 'paused' && pad.pressed[PAD.START]) this.resumeGame();
-        else this.gamepadMenu.update(pad, now);
+      if (!driving) return;
+      if (pad.pressed[PAD.A]) this.padJumpQueued[index] = true;
+      if (pad.pressed[PAD.START]) this.pauseGame();
+      if (index === 0) {
+        if (pad.pressed[PAD.Y]) this.toggleBallCam();
+        if (pad.pressed[PAD.BACK]) this.resetPlayerCar();
+        if (pad.pressed[PAD.RIGHT] && this.currentMode === 'training') this.nextTrainingDrill();
       }
     });
+
+    // Either controller can use the menus, one at a time.
+    const menuPad =
+      pads.find(
+        (pad) => pad && (pad.held.some(Boolean) || pad.stickX !== 0 || pad.stickY !== 0)
+      ) ?? pads[0];
+    if (!driving && menuPad) {
+      if (paused && menuPad.pressed[PAD.START]) this.resumeGame();
+      else this.gamepadMenu.update(menuPad, now);
+    }
+
+    // Controls guide: for the first seconds of driving, and whenever paused.
+    if (!driving) this.padGuideUntil = 0;
+    else if (pads[0] && this.padGuideUntil === 0) this.padGuideUntil = now + 12000;
+    this.ui.setControllerGuide(
+      !!pads[0],
+      paused || (driving && now < this.padGuideUntil),
+      this.currentMode === 'training'
+    );
   }
 
   private readSecondPlayerInput(): CarInput {
@@ -1134,6 +1152,7 @@ export class GameManager {
   private bindWindowEvents(): void {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('gamepaddisconnected', this.onPadLost);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
     window.addEventListener('wheel', this.onWheel, { passive: true });
@@ -1177,6 +1196,11 @@ export class GameManager {
     this.secondCamera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.postFx?.setSize(window.innerWidth, window.innerHeight, pixelRatio);
+  };
+
+  /** Don't leave the car undriven if a controller drops out mid-match. */
+  private onPadLost = (): void => {
+    if (this.multiplayerKind !== 'online') this.pauseGame();
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
@@ -1582,10 +1606,12 @@ export class GameManager {
   }
 
   public dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('gamepaddisconnected', this.onPadLost);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
     window.removeEventListener('wheel', this.onWheel);

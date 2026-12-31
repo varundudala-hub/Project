@@ -19,7 +19,7 @@ High-quality desktop rendering uses studio-style image-based lighting, procedura
 
 ## Controller
 
-Plug in or pair a controller and press any button. Right trigger drives, left trigger reverses, left stick steers and tilts in the air, A jumps (twice to dodge), B boosts, X drifts (air roll in the air), LB/RB air roll, Y toggles ball cam, Back resets and Start pauses. In menus use the D-pad or stick, A to select and B to go back.
+Plug in or pair a controller and press any button. Right trigger drives, left trigger reverses, left stick steers and tilts in the air, A jumps (twice to dodge), B boosts, X drifts (air roll in the air), LB/RB air roll, Y toggles ball cam, Back resets, Start pauses and D-pad right skips to the next training drill. The button list appears on screen when you start driving and whenever you pause. In menus use the D-pad or stick, A to select and B to go back.
 
 ## Handling
 

@@ -69,6 +69,8 @@ export class GamepadMenu {
     const items = Array.from(
       document.querySelectorAll<HTMLElement>('button, input, select')
     ).filter((el) => {
+      // Drill buttons have their own controller shortcuts.
+      if (el.closest('#hud-training-bar')) return false;
       const box = el.getBoundingClientRect();
       if (box.width === 0 || getComputedStyle(el).visibility === 'hidden') return false;
       // Skip anything covered by an overlay.
@@ -79,6 +81,16 @@ export class GamepadMenu {
 
     const current = document.activeElement as HTMLElement;
     const index = items.indexOf(current);
+
+    // A new screen: highlight its main button right away, so A never picks "close" by surprise.
+    if (index < 0) {
+      const main =
+        items.find((el) => el.classList.contains('btn-primary') && !/^(on|off)$/i.test(el.textContent?.trim() ?? '')) ??
+        items.find((el) => !/close|back|cancel|quit|done|^(on|off)$/i.test(el.textContent ?? '')) ??
+        items[0];
+      main.focus({ focusVisible: true } as FocusOptions);
+      return;
+    }
 
     const up = pad.held[PAD.UP] || pad.stickY < -0.5;
     const down = pad.held[PAD.DOWN] || pad.stickY > 0.5;
@@ -96,7 +108,7 @@ export class GamepadMenu {
     } else if (up || down || left || right) {
       if (now >= this.repeatAt) {
         const step = down || right ? 1 : -1;
-        const next = index < 0 ? 0 : (index + step + items.length) % items.length;
+        const next = (index + step + items.length) % items.length;
         items[next].focus({ focusVisible: true } as FocusOptions);
         this.repeatAt = now + (this.repeatAt === 0 ? 400 : 200);
       }
@@ -104,12 +116,9 @@ export class GamepadMenu {
       this.repeatAt = 0;
     }
 
-    if (pad.pressed[PAD.A]) {
-      if (index < 0) items[0].focus({ focusVisible: true } as FocusOptions);
-      else current.click();
-    }
+    if (pad.pressed[PAD.A]) current.click();
     if (pad.pressed[PAD.B]) {
-      items.find((el) => /close|back|cancel|resume/i.test(el.textContent ?? ''))?.click();
+      items.find((el) => /close|back|cancel|resume|done/i.test(el.textContent ?? ''))?.click();
     }
   }
 }

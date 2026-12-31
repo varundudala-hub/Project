@@ -70,6 +70,8 @@ export class UIManager {
   private boostNumEl!: HTMLElement;
   private boostArcEl!: SVGCircleElement;
   private camBadgeEl!: HTMLElement;
+  private padGuideEl?: HTMLDivElement;
+  private controllerConnected = false;
   private centerBannerEl!: HTMLElement;
   private trainingBarEl!: HTMLElement;
   private trainingTitleEl!: HTMLElement;
@@ -96,7 +98,7 @@ export class UIManager {
       <!-- MAIN MENU -->
       <div id="screen-menu" class="menu-screen interactive">
         <div class="brand-header">
-          <div class="brand-badge">HYPER-ARENA CAR SOCCER // SEASON 01</div>
+          <div class="brand-badge">HYPER-ARENA CAR SOCCER</div>
           <div class="brand-title">TURBO STRIKE</div>
           <div class="brand-sub">Rocket-Powered Stadium League</div>
         </div>
@@ -784,6 +786,37 @@ export class UIManager {
     this.quitModalEl.classList.add('hidden');
   }
 
+  /** Lists the controller buttons on screen while a controller is connected. */
+  public setControllerGuide(connected: boolean, visible: boolean, training: boolean): void {
+    this.controllerConnected = connected;
+    if (!this.padGuideEl) {
+      const rows = [
+        ['RT / LT', 'Drive / Reverse'],
+        ['Left stick', 'Steer and tilt'],
+        ['A', 'Jump (twice to dodge)'],
+        ['B', 'Boost'],
+        ['X', 'Drift / Air roll'],
+        ['LB / RB', 'Air roll'],
+        ['Y', 'Ball cam'],
+        ['Back', 'Reset'],
+        ['Start', 'Pause'],
+        ['D-pad right', 'Next drill'],
+      ];
+      this.padGuideEl = document.createElement('div');
+      this.padGuideEl.id = 'pad-guide';
+      this.padGuideEl.className = 'pad-guide glass-panel hidden';
+      this.padGuideEl.innerHTML = rows
+        .map(
+          ([key, action]) =>
+            `<span${action === 'Next drill' ? ' data-drill' : ''}><b>${key}</b> ${action}</span>`
+        )
+        .join('');
+      this.hudEl.parentElement!.appendChild(this.padGuideEl);
+    }
+    this.padGuideEl.querySelector<HTMLElement>('[data-drill]')!.hidden = !training;
+    this.padGuideEl.classList.toggle('hidden', !(connected && visible));
+  }
+
   public showMenu(): void {
     this.hideAllScreens();
     this.menuEl.classList.remove('hidden');
@@ -869,7 +902,11 @@ export class UIManager {
 
     const cameraLabel = ballCamOn ? 'BALL CAM ON' : 'CHASE CAM';
     const touchLayout = isMobileDevice();
-    const cameraHint = touchLayout ? cameraLabel : `[C] ${cameraLabel} | [ / ] DIST`;
+    const cameraHint = this.controllerConnected
+      ? `[Y] ${cameraLabel}`
+      : touchLayout
+        ? cameraLabel
+        : `[C] ${cameraLabel} | [ / ] DIST`;
     if (this.camBadgeEl.textContent !== cameraHint) {
       this.camBadgeEl.textContent = cameraHint;
     }

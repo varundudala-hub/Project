@@ -1307,3 +1307,31 @@ select:focus-visible {
   outline: 3px solid #35e6ff;
   outline-offset: 3px;
 }
+
+/* Controller button guide. */
+.pad-guide {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  width: max-content;
+  max-width: min(560px, calc(100vw - 360px));
+  min-width: 260px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 16px;
+  padding: 10px 16px;
+  font-size: 0.78rem;
+  color: #fff;
+  pointer-events: none;
+}
+
+.pad-guide b {
+  color: #35e6ff;
+}
+
+.pad-guide.hidden {
+  display: none;
+}
