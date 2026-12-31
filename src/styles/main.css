@@ -894,11 +894,11 @@ body,
   }
 }
 
-@media (max-width: 900px), (pointer: coarse) {
-  .touch-controls {
-    display: block;
-  }
+body.is-mobile .touch-controls {
+  display: block;
+}
 
+@media (max-width: 900px), (pointer: coarse) {
   .menu-screen {
     justify-content: flex-start;
     gap: 18px;
@@ -1039,7 +1039,7 @@ body,
     font-size: 1.05rem;
   }
 
-  .hud-bottom-left {
+  body.is-mobile .hud-bottom-left {
     top: calc(env(safe-area-inset-top, 0px) + 70px);
     bottom: auto;
     left: calc(env(safe-area-inset-left, 0px) + 8px);
@@ -1065,7 +1065,7 @@ body,
     font-size: 1.25rem;
   }
 
-  .boost-gauge-wrap {
+  body.is-mobile .boost-gauge-wrap {
     top: calc(env(safe-area-inset-top, 0px) + 70px);
     right: calc(env(safe-area-inset-right, 0px) + 8px);
     bottom: auto;
@@ -1267,9 +1267,43 @@ body,
   }
 }
 
-@media (orientation: portrait) and (pointer: coarse),
-  (orientation: portrait) and (max-width: 600px) {
-  #orientation-prompt {
+@media (orientation: portrait) {
+  body.is-mobile #orientation-prompt {
     display: flex;
   }
+}
+
+/* Keep the car visible while choosing parts: the garage menu sits low or to one side. */
+@media (max-width: 900px), (pointer: coarse) {
+  .garage-screen {
+    justify-content: flex-end;
+  }
+
+  .garage-panel {
+    max-height: 42dvh;
+  }
+
+  .garage-hint {
+    display: none;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 520px) and (pointer: coarse) {
+  .garage-screen {
+    justify-content: flex-start;
+    align-items: flex-start;
+  }
+
+  .garage-panel {
+    width: min(320px, 46vw);
+    max-height: calc(100dvh - 20px);
+  }
+}
+
+/* Highlight for controller and keyboard navigation. */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 3px solid #35e6ff;
+  outline-offset: 3px;
 }

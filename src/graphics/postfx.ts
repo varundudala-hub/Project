@@ -58,10 +58,10 @@ class MotionBlurPass extends ShaderPass {
           velocity *= smoothstep(3.5, 8.0, distance(world.xyz, focus));
 
           vec4 color = vec4(0.0);
-          for (int i = 0; i < 9; i++) {
-            color += texture2D(tDiffuse, vUv - velocity * (float(i) / 8.0 - 0.5));
+          for (int i = 0; i < 5; i++) {
+            color += texture2D(tDiffuse, vUv - velocity * (float(i) / 4.0 - 0.5));
           }
-          gl_FragColor = color / 9.0;
+          gl_FragColor = color / 5.0;
         }
       `,
     });
@@ -136,7 +136,7 @@ export class PostFX {
     // Half float keeps HDR values for bloom; the depth texture feeds motion blur.
     const target = new THREE.WebGLRenderTarget(size.x, size.y, {
       type: THREE.HalfFloatType,
-      samples: 4,
+      samples: 2,
       depthTexture: new THREE.DepthTexture(size.x, size.y),
     });
     this.composer = new EffectComposer(renderer, target);
@@ -155,8 +155,8 @@ export class PostFX {
   }
 
   public render(focus: THREE.Vector3, speed: number, boosting: boolean): void {
-    const intensity = 0.35 + Math.min(1, speed / 45) * 0.45;
-    const boost = Math.min(0.035, Math.max(0, speed - 26) * 0.0007 + (boosting ? 0.012 : 0));
+    const intensity = 0.15 + Math.min(1, speed / 40) * 0.25;
+    const boost = Math.min(0.035, Math.max(0, speed - 32) * 0.0008 + (boosting ? 0.006 : 0));
     this.motionBlur.setMotion(focus, intensity, boost);
     this.grade.uniforms.time.value = performance.now() / 1000;
     this.composer.render();

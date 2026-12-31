@@ -4,6 +4,7 @@ import { CarCustomization, CarInput, Team } from '../types/game';
 import { COLLISION_GROUP, makeCollisionGroups, PhysicsManager } from '../core/PhysicsManager';
 import { ParticleManager } from '../core/ParticleManager';
 import { AudioManager } from '../core/AudioManager';
+import { TUNING, turnRate } from '../core/tuning';
 import { buildCarVisuals, BuiltCarVisuals } from './CarMeshFactory';
 
 export class CarController {
@@ -29,6 +30,7 @@ export class CarController {
 
   // Jump / Flip state
   private coyoteTimer = 0;
+  private jumpGrace = 0; // ignore the ground briefly after take-off
   private jumpHoldTimer = 0;
   private hasDoubleJump = false;
   private doubleJumpWindow = 0;
@@ -111,7 +113,7 @@ export class CarController {
     const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(x, y, z)
       .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
-      .setLinearDamping(0.05)
+      .setLinearDamping(0)
       .setAngularDamping(1.65)
       .setCcdEnabled(true);
 
@@ -121,6 +123,7 @@ export class CarController {
       .setTranslation(0, 0.28, 0)
       .setDensity(1.4)
       .setRestitution(0.0)
+      .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
       .setFriction(0.42)
       .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS)
       .setCollisionGroups(
@@ -161,6 +164,7 @@ export class CarController {
     this.isBoosting = false;
     this.isSupersonic = false;
     this.coyoteTimer = 0;
+    this.jumpGrace = 0;
     this.jumpHoldTimer = 0;
     this.hasDoubleJump = false;
     this.doubleJumpWindow = 0;
@@ -169,6 +173,13 @@ export class CarController {
     this.visualRoll = 0;
     this.driftBlend = 0;
     this.syncVisuals(0, 1);
+  }
+
+  private push(direction: THREE.Vector3, impulse: number): void {
+    this.body.applyImpulse(
+      { x: direction.x * impulse, y: direction.y * impulse, z: direction.z * impulse },
+      true
+    );
   }
 
   public capturePrevState(): void {
@@ -216,7 +227,8 @@ export class CarController {
     this.tmpRayDir.copy(this.tmpUp).negate();
     this.tmpAvgNormal.set(0, 0, 0);
     let hitCount = 0;
-    const restLength = 0.85;
+    // Spring length that keeps the same ride height whatever gravity is.
+    const restLength = 0.632 / (1 - TUNING.gravity / 86);
     const mass = this.body.mass();
 
     for (let i = 0; i < 4; i++) {
@@ -258,12 +270,16 @@ export class CarController {
       }
     }
 
-    this.isGrounded = hitCount >= 2 || (hitCount === 1 && this.tmpUp.y > 0.5);
+    this.jumpGrace = Math.max(0, this.jumpGrace - dt);
+    this.isGrounded =
+      this.jumpGrace === 0 && (hitCount >= 2 || (hitCount === 1 && this.tmpUp.y > 0.5));
+    // Damping is only for settling on the wheels; in the air spin is handled below.
+    this.body.setAngularDamping(this.isGrounded ? 1.65 : 0);
 
     if (this.isGrounded) {
       this.coyoteTimer = 0;
       this.hasDoubleJump = true;
-      this.doubleJumpWindow = 1.35;
+      this.doubleJumpWindow = TUNING.doubleJumpWindow;
       this.tmpAvgNormal.normalize();
     } else {
       this.coyoteTimer += dt;
@@ -288,56 +304,39 @@ export class CarController {
     this.isBoosting = input.boost && (this.unlimitedBoost || this.boost > 0.1);
     if (this.isBoosting) {
       if (!this.unlimitedBoost) {
-        this.boost = Math.max(0, this.boost - 33.3 * dt);
+        this.boost = Math.max(0, this.boost - TUNING.boostPerSecond * dt);
       }
-      const boostAccel = this.isGrounded ? 54 : 46;
-      const maxBoostSpeed = 60;
-      if (this.forwardSpeed < maxBoostSpeed || !this.isGrounded) {
-        this.body.applyImpulse(
-          {
-            x: this.tmpForward.x * boostAccel * mass * dt,
-            y: this.tmpForward.y * boostAccel * mass * dt,
-            z: this.tmpForward.z * boostAccel * mass * dt,
-          },
-          true
-        );
-      }
+      this.push(this.tmpForward, TUNING.boostAccel * mass * dt);
     }
 
-    this.isSupersonic = this.speed >= 48;
+    this.isSupersonic = this.speed >= TUNING.supersonicSpeed;
 
     // 3. Ground Driving, Steering & Smooth Powerslide
     this.isDrifting = this.isGrounded && input.drift;
     const driftTarget = this.isDrifting ? 1 : 0;
     this.driftBlend += (driftTarget - this.driftBlend) * (1 - Math.exp(-16 * dt));
 
-    if (this.isGrounded) {
-      const maxDriveSpeed = this.isBoosting ? 58 : 37;
-      if (Math.abs(input.throttle) > 0.05) {
-        const reversing = input.throttle < 0;
-        const targetDir = reversing ? -1 : 1;
-        const opposing = targetDir * this.forwardSpeed < -1.5;
-        const accel = opposing ? 102 : reversing ? 50 : 70;
+    if (!this.isGrounded && Math.abs(input.throttle) > 0.05) {
+      this.push(this.tmpForward, input.throttle * TUNING.airThrottleAccel * mass * dt);
+    }
 
-        if (Math.abs(this.forwardSpeed) < maxDriveSpeed || opposing) {
-          this.body.applyImpulse(
-            {
-              x: this.tmpForward.x * input.throttle * accel * mass * dt,
-              y: this.tmpForward.y * input.throttle * accel * mass * dt,
-              z: this.tmpForward.z * input.throttle * accel * mass * dt,
-            },
-            true
-          );
+    if (this.isGrounded) {
+      const throttle = this.isBoosting ? 1 : input.throttle;
+      if (Math.abs(throttle) > 0.05) {
+        const direction = Math.sign(throttle);
+        if (direction * this.forwardSpeed < -0.5) {
+          this.push(this.tmpForward, direction * TUNING.brakeAccel * mass * dt);
+        } else {
+          // Full shove from standstill, tapering to almost nothing at top throttle speed.
+          const speed = Math.abs(this.forwardSpeed);
+          const top = TUNING.maxThrottleSpeed;
+          const accel =
+            speed >= top ? 0 : TUNING.throttleAccel * (1 - 0.9 * Math.min(1, speed / (top * 0.993)));
+          this.push(this.tmpForward, throttle * accel * mass * dt);
         }
-      } else {
-        this.body.applyImpulse(
-          {
-            x: -this.tmpForward.x * this.forwardSpeed * 1.45 * mass * dt,
-            y: -this.tmpForward.y * this.forwardSpeed * 1.45 * mass * dt,
-            z: -this.tmpForward.z * this.forwardSpeed * 1.45 * mass * dt,
-          },
-          true
-        );
+      } else if (Math.abs(this.forwardSpeed) > 0.05) {
+        const slow = Math.min(Math.abs(this.forwardSpeed), TUNING.coastDecel * dt);
+        this.push(this.tmpForward, -Math.sign(this.forwardSpeed) * slow * mass);
       }
 
       // Smooth lateral tire grip (powerslide blends cleanly between 18.5 and 3.8)
@@ -353,13 +352,12 @@ export class CarController {
         true
       );
 
-      // Speed-dependent steering around car Up (responsive at dribbling speeds)
-      const speedFactor = Math.min(1, Math.abs(this.forwardSpeed) / 6.5);
-      const highSpeedDamp = 1.0 - Math.min(0.42, (this.speed / 58) * 0.42);
+      // Steering follows the turning-circle curve: tight when slow, wide when fast.
       const steerDir = this.forwardSpeed >= -1.0 ? 1 : -1;
-      const driftTurnBonus = THREE.MathUtils.lerp(1.0, 1.48, this.driftBlend);
-      const targetYawRate =
-        input.steer * steerDir * speedFactor * highSpeedDamp * driftTurnBonus * 3.95;
+      const driftTurnBonus = THREE.MathUtils.lerp(1.0, 1.55, this.driftBlend);
+      const rolling = Math.min(1, Math.abs(this.forwardSpeed) / 4);
+      const rate = Math.max(turnRate(this.forwardSpeed) * 1.25, 2.4 * rolling);
+      const targetYawRate = input.steer * steerDir * rate * driftTurnBonus;
 
       const currentYawLocal = this.tmpAngVel.dot(this.tmpUp);
       const yawBlend = 1 - Math.exp(-20 * dt);
@@ -387,8 +385,8 @@ export class CarController {
           );
         }
         // Wall adhesion downforce when riding curved ramps & vertical walls
-        if (this.tmpAvgNormal.y < 0.92 && this.speed > 11) {
-          const wallSticky = Math.min(34, 16 + this.speed * 0.45);
+        if (this.tmpAvgNormal.y < 0.92 && this.speed > 5) {
+          const wallSticky = Math.min(16, TUNING.gravity + this.speed * 0.3);
           this.body.applyImpulse(
             {
               x: -this.tmpAvgNormal.x * mass * wallSticky * dt,
@@ -411,15 +409,9 @@ export class CarController {
         );
       } else if (this.isGrounded || this.coyoteTimer < 0.14) {
         const jumpNormal = this.tmpUp.y > 0.35 ? this.tmpUp : this.tmpUpWorld;
-        this.body.applyImpulse(
-          {
-            x: jumpNormal.x * 12.4 * mass,
-            y: jumpNormal.y * 12.4 * mass,
-            z: jumpNormal.z * 12.4 * mass,
-          },
-          true
-        );
-        this.jumpHoldTimer = 0.2;
+        this.push(jumpNormal, TUNING.jumpSpeed * mass);
+        this.jumpGrace = 0.12;
+        this.jumpHoldTimer = TUNING.jumpHoldTime;
         this.coyoteTimer = 1.0;
         this.isGrounded = false;
         if (this.isPlayer) this.audio.playJump(false);
@@ -428,10 +420,8 @@ export class CarController {
         const dirMag = Math.hypot(input.throttle, input.steer);
 
         if (dirMag > 0.25) {
-          // Cancel downward velocity cleanly on dodge flip
-          if (v.y < 0) {
-            this.body.setLinvel({ x: v.x, y: v.y * 0.12, z: v.z }, true);
-          }
+          // A dodge cancels vertical speed and throws the car in the stick direction.
+          this.body.setLinvel({ x: v.x, y: 0, z: v.z }, true);
 
           this.tmpFlatFwd.set(this.tmpForward.x, 0, this.tmpForward.z);
           if (this.tmpFlatFwd.lengthSq() < 0.05) this.tmpFlatFwd.set(0, 0, 1);
@@ -444,20 +434,22 @@ export class CarController {
             .addScaledVector(this.tmpFlatLeft, input.steer)
             .normalize();
 
-          this.body.applyImpulse(
-            {
-              x: this.tmpDodgeDir.x * 19.2 * mass,
-              y: 4.0 * mass,
-              z: this.tmpDodgeDir.z * 19.2 * mass,
-            },
-            true
-          );
+          const speedRatio = Math.min(1, Math.abs(this.forwardSpeed) / TUNING.maxCarSpeed);
+          const backward = input.throttle * this.forwardSpeed < 0;
+          const forwardPart = this.tmpDodgeDir.dot(this.tmpFlatFwd);
+          const sidePart = this.tmpDodgeDir.dot(this.tmpFlatLeft);
+          const forwardKick =
+            forwardPart * TUNING.dodgeSpeed * (backward ? 1.07 * (1 + 1.5 * speedRatio) : 1);
+          const sideKick = sidePart * TUNING.dodgeSpeed * (1 + 0.9 * speedRatio);
+          this.push(this.tmpFlatFwd, forwardKick * mass);
+          this.push(this.tmpFlatLeft, sideKick * mass);
 
-          this.flipTimer = 0.38;
-          this.flipTorqueLocal.set(input.throttle * 15.2, 0, -input.steer * 16.0);
+          this.flipTimer = TUNING.dodgeTime;
+          const spin = (Math.PI * 2) / TUNING.dodgeTime;
+          this.flipTorqueLocal.set(input.throttle, 0, -input.steer).normalize().multiplyScalar(spin);
           if (this.isPlayer) this.audio.playJump(true);
         } else {
-          this.body.applyImpulse({ x: 0, y: 12.4 * mass, z: 0 }, true);
+          this.push(this.tmpUp, TUNING.jumpSpeed * mass);
           if (this.isPlayer) this.audio.playJump(true);
         }
       }
@@ -465,14 +457,7 @@ export class CarController {
 
     if (this.jumpHoldTimer > 0 && input.jump) {
       this.jumpHoldTimer -= dt;
-      this.body.applyImpulse(
-        {
-          x: this.tmpUp.x * 23 * mass * dt,
-          y: this.tmpUp.y * 23 * mass * dt,
-          z: this.tmpUp.z * 23 * mass * dt,
-        },
-        true
-      );
+      this.push(this.tmpUp, TUNING.jumpHoldAccel * mass * dt);
     } else {
       this.jumpHoldTimer = 0;
     }
@@ -487,21 +472,27 @@ export class CarController {
           true
         );
       } else {
-        const pitchRate = input.pitch * 4.5;
-        const yawRate = input.yaw * 4.3;
-        const rollRate = input.roll * 5.0;
-
-        this.tmpWorldSpin.set(pitchRate, yawRate, rollRate).applyQuaternion(this.tmpQuat);
-        const blend = 1 - Math.exp(-11 * dt);
-        this.body.setAngvel(
-          {
-            x: THREE.MathUtils.lerp(av.x, this.tmpWorldSpin.x, blend),
-            y: THREE.MathUtils.lerp(av.y, this.tmpWorldSpin.y, blend),
-            z: THREE.MathUtils.lerp(av.z, this.tmpWorldSpin.z, blend),
-          },
-          true
-        );
+        const local = this.tmpWorldSpin
+          .set(av.x, av.y, av.z)
+          .applyQuaternion(this.tmpQuat.clone().invert());
+        local.x +=
+          (input.pitch * TUNING.airPitchAccel -
+            local.x * TUNING.airPitchDamping * (1 - Math.abs(input.pitch))) * dt;
+        local.y +=
+          (input.yaw * TUNING.airYawAccel -
+            local.y * TUNING.airYawDamping * (1 - Math.abs(input.yaw))) * dt;
+        local.z += (input.roll * TUNING.airRollAccel - local.z * TUNING.airRollDamping) * dt;
+        local.clampLength(0, TUNING.maxAirSpin).applyQuaternion(this.tmpQuat);
+        this.body.setAngvel({ x: local.x, y: local.y, z: local.z }, true);
       }
+    }
+
+    // Hard speed limit.
+    const after = this.body.linvel();
+    const total = Math.hypot(after.x, after.y, after.z);
+    if (total > TUNING.maxCarSpeed) {
+      const k = TUNING.maxCarSpeed / total;
+      this.body.setLinvel({ x: after.x * k, y: after.y * k, z: after.z * k }, true);
     }
 
     // 6. Visual Particles (Exhaust, Drift Sparks, Supersonic)
@@ -518,7 +509,7 @@ export class CarController {
       );
     }
 
-    if (this.isDrifting && this.speed > 13 && Math.random() < 0.5) {
+    if (this.isDrifting && this.speed > 7 && Math.random() < 0.5) {
       this.particles.emitDriftSparks(
         this.tmpPos.x,
         this.tmpPos.y - 0.35,
@@ -555,7 +546,7 @@ export class CarController {
       ? -(this.lastThrottleInput * 0.045 + (this.isBoosting ? 0.035 : 0))
       : 0;
     const targetRoll = this.isGrounded
-      ? -this.lastSteerInput * Math.min(1, this.speed / 25) * (this.isDrifting ? 0.11 : 0.065)
+      ? -this.lastSteerInput * Math.min(1, this.speed / 13) * (this.isDrifting ? 0.11 : 0.065)
       : 0;
     const bodyLerp = 1 - Math.exp(-12 * dt);
     this.visualPitch = THREE.MathUtils.lerp(this.visualPitch, targetPitch, bodyLerp);

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isMobileDevice } from './device';
 import {
   AIDifficulty,
   CarBodyId,
@@ -12,6 +13,8 @@ import {
 import { ARENA_DIMS, Arena } from '../arena/Arena';
 import { PostFX } from '../graphics/postfx';
 import { createStadiumEnvironment } from '../graphics/environment';
+import { GamepadInput, GamepadMenu, PAD } from './Gamepad';
+import { hitImpulseScale, TUNING, WORLD_SCALE } from './tuning';
 import { PhysicsManager } from './PhysicsManager';
 import { AudioManager } from './AudioManager';
 import { ParticleManager } from './ParticleManager';
@@ -174,6 +177,13 @@ export class GameManager {
   private keys = new Set<string>();
   private touchKeys = new Set<string>();
   private jumpQueued = false;
+  private readonly gamepads = new GamepadInput();
+  private readonly gamepadMenu = new GamepadMenu();
+  private padJumpQueued = [false, false];
+  private lastThrottle = 0;
+  private qualityLevel = 0; // 0 = best; each step is cheaper
+  private frameSamples = 0;
+  private frameTimeTotal = 0;
   private secondJumpQueued = false;
 
   // Loop & timing
@@ -195,8 +205,8 @@ export class GameManager {
     const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
     if (!canvas) throw new Error('Missing #game-canvas');
     this.canvas = canvas;
-    this.isTouchDevice =
-      window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+    this.isTouchDevice = isMobileDevice();
+    document.body.classList.toggle('is-mobile', this.isTouchDevice);
 
     this.garageManager = new GarageManager();
     this.audio = new AudioManager(this.garageManager.settings);
@@ -209,7 +219,7 @@ export class GameManager {
       powerPreference: 'high-performance',
     });
     this.renderer.setPixelRatio(
-      Math.min(window.devicePixelRatio || 1, this.isTouchDevice ? 1.25 : 2)
+      Math.min(window.devicePixelRatio || 1, this.isTouchDevice ? 1.25 : 1.5)
     );
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isTouchDevice;
@@ -350,20 +360,20 @@ export class GameManager {
           this.ball.getVelocity(this.tmpBallVel);
 
           const relSpeed = this.tmpCarVel.distanceTo(this.tmpBallVel);
-          const intensity = Math.min(1, relSpeed / 48);
+          const intensity = Math.min(1, relSpeed / (46 * WORLD_SCALE * 0.5));
 
-          const radialDir = new THREE.Vector3().subVectors(this.tmpBallPos, this.tmpCarPos).normalize();
-          const hitDir = radialDir.multiplyScalar(0.65).addScaledVector(this.tmpCarFwd, 0.35).normalize();
-          const hitFactor = Math.max(0, (relSpeed - 9.5) / 34);
-          const flipBonus = hittingCar.isFlipping() ? 5.5 : 0;
+          const hitDir = new THREE.Vector3().subVectors(this.tmpBallPos, this.tmpCarPos);
+          hitDir.y *= 0.35;
+          hitDir.normalize();
+          hitDir.addScaledVector(this.tmpCarFwd, -0.35 * hitDir.dot(this.tmpCarFwd)).normalize();
           const bonusPop =
-            hitFactor * 9.5 + (hittingCar.isBoosting ? 3.5 : 0) + flipBonus;
+            Math.min(relSpeed, 46 * WORLD_SCALE) * hitImpulseScale(relSpeed);
           const ballMass = this.ball.body.mass();
           if (bonusPop > 0.25) {
             this.ball.body.applyImpulse(
               {
                 x: hitDir.x * bonusPop * ballMass,
-                y: (hitDir.y * bonusPop + hitFactor * 2.2) * ballMass,
+                y: hitDir.y * bonusPop * ballMass,
                 z: hitDir.z * bonusPop * ballMass,
               },
               true
@@ -882,13 +892,14 @@ export class GameManager {
     this.ui.clearCenterBanner();
     this.ui.setTrainingDrill(drill, this.currentDrillIndex, TRAINING_DRILLS.length);
     this.playerCar?.resetTo(drill.carPos[0], drill.carPos[1], drill.carPos[2], drill.carYaw, drill.carBoost);
+    const arcScale = Math.sqrt(TUNING.gravity / 13.8);
     this.ball.resetTo(
       drill.ballPos[0],
       drill.ballPos[1],
       drill.ballPos[2],
-      drill.ballVel[0],
-      drill.ballVel[1],
-      drill.ballVel[2]
+      drill.ballVel[0] * arcScale,
+      drill.ballVel[1] * arcScale,
+      drill.ballVel[2] * arcScale
     );
     this.boostManager.resetAll();
   }
@@ -1034,7 +1045,7 @@ export class GameManager {
     const jumpJustPressed = this.jumpQueued;
     this.jumpQueued = false;
 
-    return {
+    return this.mergePad(0, {
       throttle,
       steer,
       jump: space,
@@ -1044,7 +1055,58 @@ export class GameManager {
       pitch: (w ? 1 : 0) - (s ? 1 : 0),
       yaw: (a ? 1 : 0) - (d ? 1 : 0),
       roll: (e ? 1 : 0) - (q ? 1 : 0),
+    });
+  }
+
+  private mergePad(index: number, input: CarInput): CarInput {
+    const pad = this.gamepads.get(index);
+    if (!pad) return input;
+    const drive = pad.rightTrigger - pad.leftTrigger;
+    const steer = -pad.stickX;
+    const airRoll = (pad.held[PAD.RB] ? 1 : 0) - (pad.held[PAD.LB] ? 1 : 0);
+    // Holding drift in the air turns the stick into air roll.
+    const freeRoll = pad.held[PAD.X] && airRoll === 0;
+    const pick = (keyboard: number, controller: number) => (keyboard !== 0 ? keyboard : controller);
+    const jumpPressed = this.padJumpQueued[index];
+    this.padJumpQueued[index] = false;
+    return {
+      throttle: pick(input.throttle, drive),
+      steer: pick(input.steer, steer),
+      jump: input.jump || !!pad.held[PAD.A],
+      jumpJustPressed: input.jumpJustPressed || jumpPressed,
+      boost: input.boost || !!pad.held[PAD.B],
+      drift: input.drift || !!pad.held[PAD.X],
+      pitch: pick(input.pitch, -pad.stickY),
+      yaw: pick(input.yaw, freeRoll ? 0 : steer),
+      roll: pick(input.roll, freeRoll ? pad.stickX : airRoll),
     };
+  }
+
+  /** Controller buttons that act once per press, plus menu navigation. */
+  private updateGamepads(now: number): void {
+    this.gamepads.poll();
+    const phase = this.scoreManager.phase;
+    const driving =
+      phase === 'playing' ||
+      phase === 'overtime' ||
+      phase === 'countdown' ||
+      phase === 'goal_scored';
+    [0, 1].forEach((index) => {
+      const pad = this.gamepads.get(index);
+      if (!pad) return;
+      if (pad.pressed.some(Boolean)) this.audio.unlock();
+      if (driving) {
+        if (pad.pressed[PAD.A]) this.padJumpQueued[index] = true;
+        if (index === 0) {
+          if (pad.pressed[PAD.Y]) this.toggleBallCam();
+          if (pad.pressed[PAD.BACK]) this.resetPlayerCar();
+          if (pad.pressed[PAD.START]) this.pauseGame();
+        }
+      } else if (index === 0) {
+        if (phase === 'paused' && pad.pressed[PAD.START]) this.resumeGame();
+        else this.gamepadMenu.update(pad, now);
+      }
+    });
   }
 
   private readSecondPlayerInput(): CarInput {
@@ -1056,7 +1118,7 @@ export class GameManager {
     const steer = (left ? 1 : 0) - (right ? 1 : 0);
     const jumpJustPressed = this.secondJumpQueued;
     this.secondJumpQueued = false;
-    return {
+    return this.mergePad(1, {
       throttle,
       steer,
       jump: this.keys.has('Enter'),
@@ -1066,7 +1128,7 @@ export class GameManager {
       pitch: throttle,
       yaw: steer,
       roll: 0,
-    };
+    });
   }
 
   private bindWindowEvents(): void {
@@ -1084,11 +1146,28 @@ export class GameManager {
     return this.keys.has(code) || this.touchKeys.has(code);
   }
 
+  private pixelRatioFor(level: number): number {
+    const best = Math.min(window.devicePixelRatio || 1, this.isTouchDevice ? 1.25 : 1.5);
+    return best * [1, 0.8, 0.65, 0.65][level];
+  }
+
+  /** Every 45 frames, step quality down if the average is under about 45 fps. */
+  private adaptQuality(milliseconds: number): void {
+    // Ignore start-up hitches, hidden tabs and the lowest level.
+    if (this.elapsedSec < 3 || milliseconds > 250 || this.qualityLevel >= 3) return;
+    this.frameTimeTotal += milliseconds;
+    if (++this.frameSamples < 45) return;
+    const average = this.frameTimeTotal / this.frameSamples;
+    this.frameSamples = 0;
+    this.frameTimeTotal = 0;
+    if (average < 22) return;
+    this.qualityLevel++;
+    if (this.qualityLevel >= 2) this.renderer.shadowMap.autoUpdate = false;
+    this.onResize();
+  }
+
   private onResize = (): void => {
-    const pixelRatio = Math.min(
-      window.devicePixelRatio || 1,
-      this.isTouchDevice ? 1.25 : 2
-    );
+    const pixelRatio = this.pixelRatioFor(this.qualityLevel);
     this.renderer.setPixelRatio(pixelRatio);
     const viewportWidth =
       this.multiplayerKind === 'local' ? window.innerWidth / 2 : window.innerWidth;
@@ -1257,9 +1336,11 @@ export class GameManager {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
 
-    const frameDt = Math.min(0.05, (now - this.lastTime) / 1000);
+    this.adaptQuality(now - this.lastTime);
+    const frameDt = Math.min(0.1, (now - this.lastTime) / 1000);
     this.lastTime = now;
     this.elapsedSec += frameDt;
+    this.updateGamepads(now);
 
     if (this.multiplayerRole === 'guest') {
       this.applyBufferedNetworkSnapshot(now);
@@ -1353,6 +1434,7 @@ export class GameManager {
                 playerInputThisFrame.jumpJustPressed = false;
               }
               this.playerCar.stepPhysics(dt, playerInputThisFrame, controlsEnabled);
+              this.lastThrottle = playerInputThisFrame.throttle;
             }
 
             if (this.localSecondCar) {
@@ -1382,8 +1464,7 @@ export class GameManager {
               ai.car.stepPhysics(dt, aiIn, controlsEnabled);
             }
 
-            this.ball.stepPhysics(dt);
-            this.ball.applyDribbleAssist(dt, this.cars);
+            this.ball.stepPhysics();
             this.checkGoalLineFallback();
           },
           () => {
@@ -1391,7 +1472,8 @@ export class GameManager {
               car.capturePrevState();
             }
             this.ball.capturePrevState();
-          }
+          },
+          () => this.ball.resolveArenaBounce()
         );
       }
 
@@ -1447,13 +1529,9 @@ export class GameManager {
           );
         }
 
-        const throttleActive = this.isControlKeyDown('KeyW')
-          ? 1
-          : this.isControlKeyDown('KeyS')
-            ? -1
-            : 0;
+        const throttleActive = this.lastThrottle;
         this.audio.updateCarAudio(
-          Math.min(1, this.playerCar.speed / 58),
+          Math.min(1, this.playerCar.speed / TUNING.maxCarSpeed),
           controlsEnabled ? throttleActive : 0,
           this.playerCar.isBoosting,
           true
@@ -1478,7 +1556,7 @@ export class GameManager {
 
   private renderScene(): void {
     if (!this.localSecondCar) {
-      if (this.postFx && this.garageManager.settings.quality === 'high') {
+      if (this.postFx && this.qualityLevel < 3 && this.garageManager.settings.quality === 'high') {
         this.postFx.render(
           this.playerCar?.group.position ?? this.ball.mesh.position,
           this.playerCar?.speed ?? 0,

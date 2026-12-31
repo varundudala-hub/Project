@@ -1,4 +1,5 @@
 import RAPIER from '@dimforge/rapier3d-compat';
+import { TUNING } from './tuning';
 
 export const COLLISION_GROUP = {
   ARENA: 0x0001,
@@ -19,7 +20,7 @@ export class PhysicsManager {
   private initialized = false;
   private accumulator = 0;
   public readonly fixedDt = 1 / 120;
-  private readonly maxSubSteps = 6;
+  private readonly maxSubSteps = 12;
   private collisionListeners: Set<CollisionHandler> = new Set();
 
   public async init(): Promise<void> {
@@ -36,9 +37,7 @@ export class PhysicsManager {
     if (this.eventQueue) {
       this.eventQueue.free();
     }
-    // Slightly higher gravity than Earth (-9.81) makes aerial arcs snappy and fun,
-    // Rocket League uses roughly -6.5 to -18 depending on scale; our cars/ball are ~1.8x RL scale
-    this.world = new RAPIER.World({ x: 0, y: -22.0, z: 0 });
+    this.world = new RAPIER.World({ x: 0, y: -TUNING.gravity, z: 0 });
     this.world.integrationParameters.dt = this.fixedDt;
     this.world.integrationParameters.numSolverIterations = 8;
     this.world.integrationParameters.numAdditionalFrictionIterations = 4;
@@ -58,9 +57,10 @@ export class PhysicsManager {
   public step(
     frameDt: number,
     onSubStep: (dt: number) => void,
-    onBeforeStep?: () => void
+    onBeforeStep?: () => void,
+    onAfterStep?: () => void
   ): void {
-    const clampedDt = Math.min(frameDt, 0.05);
+    const clampedDt = Math.min(frameDt, 0.1);
     this.accumulator += clampedDt;
     let steps = 0;
 
@@ -68,6 +68,7 @@ export class PhysicsManager {
       onBeforeStep?.();
       onSubStep(this.fixedDt);
       this.world.step(this.eventQueue);
+      onAfterStep?.();
 
       this.eventQueue.drainCollisionEvents((handle1, handle2, started) => {
         for (const listener of this.collisionListeners) {

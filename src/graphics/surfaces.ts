@@ -5,7 +5,7 @@ export interface Surface {
   roughnessMap: THREE.CanvasTexture;
 }
 
-export type SurfaceKind = 'plating' | 'turf' | 'rubber';
+export type SurfaceKind = 'plating' | 'grass' | 'rubber';
 
 const SIZE = 256;
 
@@ -15,10 +15,8 @@ const noise = (x: number, y: number): number => {
 };
 
 function heightAt(kind: SurfaceKind, x: number, y: number): number {
-  if (kind === 'turf') {
-    // Hexagon-ish tile seams with a fine grain on top.
-    const seam = x % 64 < 3 || y % 64 < 3 ? -0.55 : 0;
-    return seam + noise(x, y) * 0.35;
+  if (kind === 'grass') {
+    return noise(x, y) * 0.55 + noise(Math.floor(x / 4), Math.floor(y / 4)) * 0.3;
   }
   if (kind === 'rubber') {
     const tread = (x + Math.abs((y % 64) - 32)) % 32 < 9 ? -0.8 : 0;

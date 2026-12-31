@@ -17,6 +17,14 @@ Hold the device horizontally (landscape) to play; phones in portrait show a rota
 
 High-quality desktop rendering uses studio-style image-based lighting, procedural PBR normal and roughness maps, displaced surfaces, thousands of GPU-instanced greebles and spectators, a hazy sky with mountains and floating dust, plasma thruster exhaust, HDR bloom, camera motion blur, and a filmic color grade. Mobile keeps the scenery at lower density and skips the full-screen post-processing passes.
 
+## Controller
+
+Plug in or pair a controller and press any button. Right trigger drives, left trigger reverses, left stick steers and tilts in the air, A jumps (twice to dodge), B boosts, X drifts (air roll in the air), LB/RB air roll, Y toggles ball cam, Back resets and Start pauses. In menus use the D-pad or stick, A to select and B to go back.
+
+## Handling
+
+Speed, boost, jump, dodge, air control, turning and ball values are modelled on community measurements of Rocket League and live in `src/core/tuning.ts`.
+
 ## Multiplayer
 
 - **Local split-screen:** choose **Multiplayer → Local Split-Screen**. Player 1 uses WASD, Space, left Shift, and left Ctrl. Player 2 uses the arrow keys, Enter, right Shift, and right Ctrl.

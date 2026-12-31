@@ -128,7 +128,7 @@ export class AIController {
 
     // Predict future ball position
     const distToBall = this.tmpPos.distanceTo(this.tmpBallPos);
-    const lead = Math.min(profile.predictionSec, distToBall / 45);
+    const lead = Math.min(profile.predictionSec, distToBall / 40);
     const predBall = new THREE.Vector3(
       THREE.MathUtils.clamp(this.tmpBallPos.x + this.tmpBallVel.x * lead, -halfW + 3, halfW - 3),
       Math.max(ball.radius, this.tmpBallPos.y + this.tmpBallVel.y * lead * 0.5),
@@ -247,7 +247,7 @@ export class AIController {
     );
 
     const sharpTurn = forwardDot < 0.25 && targetDist > 6;
-    const shouldDrift = sharpTurn && this.car.speed > 16 && this.difficulty !== 'easy';
+    const shouldDrift = sharpTurn && this.car.speed > 15 && this.difficulty !== 'easy';
 
     let throttle = profile.maxThrottle;
     if (!isPrimaryAttacker && targetDist < 5.5) {

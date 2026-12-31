@@ -63,16 +63,16 @@ export function buildStadiumGreebles(
     }
   };
 
-  for (let tier = 0; tier < 3; tier++) {
-    for (const side of [-1, 1]) {
-      fascia('x', side * (halfW + 3 + tier * 6.5), -side, dims.length + 18, 3 + tier * 3.8);
-      fascia('z', side * (halfL + 11 + tier * 6.5), -side, dims.width + 16, 6 + tier * 3.8);
+  for (const side of [-1, 1]) {
+    for (const y of [17, 19.5]) {
+      fascia('x', side * (halfW + 24), -side, dims.length + 10, y);
+      fascia('z', side * (halfL + 32), -side, dims.width + 6, y);
     }
   }
 
   // Antennae, ducts and equipment boxes climbing the four floodlight towers.
-  for (const tx of [-halfW - 14, halfW + 14]) {
-    for (const tz of [-halfL - 12, halfL + 12]) {
+  for (const tx of [-halfW - 27, halfW + 27]) {
+    for (const tz of [-halfL - 32, halfL + 32]) {
       for (let i = 0; i < 70 * density; i++) {
         const face = random() > 0.5 ? 1 : -1;
         const onX = random() > 0.5;

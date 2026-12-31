@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CarBodyId, CarCustomization, DecalId, Team, WheelStyleId } from '../types/game';
 
+import { addWindows } from './CarWindows';
 import { createPlasmaMaterial, animatePlasma } from '../graphics/plasma';
 import { createSurface } from '../graphics/surfaces';
 
@@ -339,7 +340,8 @@ export function buildCarVisuals(
   );
   const glassMat = track(
     new THREE.MeshPhysicalMaterial({
-      color: 0x0a1a2e,
+      color: 0x274c74,
+      side: THREE.DoubleSide,
       roughness: 0.03,
       metalness: 0.9,
       clearcoat: 1.0,
@@ -376,20 +378,6 @@ export function buildCarVisuals(
     const hull = new THREE.Mesh(hullGeo, bodyMat);
     hull.castShadow = true;
     chassisGroup.add(hull);
-
-    const glassGeo = track(
-      createExtrudedProfile(
-        [
-          [0.85, 0.98],
-          [0.32, 1.44],
-          [-1.15, 1.44],
-          [-1.45, 0.98],
-        ],
-        1.78,
-        0.04
-      )
-    );
-    chassisGroup.add(new THREE.Mesh(glassGeo, glassMat));
   } else if (body === 'valkyrie') {
     // Low-slung exotic wedge supercar
     const hullGeo = track(
@@ -410,20 +398,6 @@ export function buildCarVisuals(
     const hull = new THREE.Mesh(hullGeo, bodyMat);
     hull.castShadow = true;
     chassisGroup.add(hull);
-
-    const glassGeo = track(
-      createExtrudedProfile(
-        [
-          [1.0, 0.72],
-          [0.18, 1.14],
-          [-1.05, 1.14],
-          [-1.5, 0.78],
-        ],
-        1.54,
-        0.04
-      )
-    );
-    chassisGroup.add(new THREE.Mesh(glassGeo, glassMat));
   } else if (body === 'phantom') {
     const hullGeo = track(
       createExtrudedProfile(
@@ -443,20 +417,6 @@ export function buildCarVisuals(
     const hull = new THREE.Mesh(hullGeo, bodyMat);
     hull.castShadow = true;
     chassisGroup.add(hull);
-
-    const glassGeo = track(
-      createExtrudedProfile(
-        [
-          [1.05, 0.78],
-          [0.16, 1.26],
-          [-0.98, 1.24],
-          [-1.4, 0.82],
-        ],
-        1.52,
-        0.04
-      )
-    );
-    chassisGroup.add(new THREE.Mesh(glassGeo, glassMat));
 
     const finGeo = track(new THREE.BoxGeometry(0.12, 0.52, 1.55));
     [-1, 1].forEach((side) => {
@@ -486,21 +446,17 @@ export function buildCarVisuals(
     const hull = new THREE.Mesh(hullGeo, bodyMat);
     hull.castShadow = true;
     chassisGroup.add(hull);
-
-    const glassGeo = track(
-      createExtrudedProfile(
-        [
-          [1.02, 0.84],
-          [0.26, 1.34],
-          [-0.98, 1.34],
-          [-1.52, 0.9],
-        ],
-        1.64,
-        0.04
-      )
-    );
-    chassisGroup.add(new THREE.Mesh(glassGeo, glassMat));
   }
+
+  const trimMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xdbe6f5,
+      metalness: 1,
+      roughness: 0.22,
+      side: THREE.DoubleSide,
+    })
+  );
+  addWindows(chassisGroup, body, glassMat, trimMat, track);
 
   // Front Aero Splitter & Side Air Intakes
   const splitterGeo = track(new THREE.BoxGeometry(2.28, 0.12, 0.5));

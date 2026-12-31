@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Team } from '../types/game';
 import { COLLISION_GROUP, makeCollisionGroups, PhysicsManager } from '../core/PhysicsManager';
+import { TUNING } from '../core/tuning';
 
 export class BallController {
   public readonly radius = 2.65;
@@ -26,15 +27,12 @@ export class BallController {
   private currQuat = new THREE.Quaternion();
 
   private disposables: Array<{ dispose: () => void }> = [];
-  private readonly tmpDribbleCarPos = new THREE.Vector3();
-  private readonly tmpDribbleCarVel = new THREE.Vector3();
-  private readonly tmpDribbleCarFwd = new THREE.Vector3();
 
   constructor(private scene: THREE.Scene, private physics: PhysicsManager) {
     this.mesh = new THREE.Group();
 
     const { map, bumpMap } = this.createSoccerTextures();
-    const sphereGeo = this.track(new THREE.SphereGeometry(this.radius, 192, 128));
+    const sphereGeo = this.track(new THREE.SphereGeometry(this.radius, 96, 64));
     const sphereMat = this.track(
       new THREE.MeshPhysicalMaterial({
         map,
@@ -176,16 +174,16 @@ export class BallController {
   private createPhysicsBody(): void {
     const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(0, this.radius + 0.2, 0)
-      .setLinearDamping(0.11)
-      .setAngularDamping(0.42)
+      .setLinearDamping(TUNING.ballDrag)
+      .setAngularDamping(0.3)
       .setCcdEnabled(true);
 
     this.body = this.physics.world.createRigidBody(bodyDesc);
 
     const colDesc = RAPIER.ColliderDesc.ball(this.radius)
-      .setDensity(0.25)
-      .setRestitution(0.48)
-      .setFriction(0.48)
+      .setMass(8.55 / TUNING.carToBallMassRatio)
+      .setRestitution(TUNING.ballRestitution)
+      .setFriction(0.35)
       .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS)
       .setCollisionGroups(
         makeCollisionGroups(
@@ -201,6 +199,7 @@ export class BallController {
     this.body.setTranslation({ x, y, z }, true);
     this.body.setLinvel({ x: vx, y: vy, z: vz }, true);
     this.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    this.touching.clear();
     this.prevPos.set(x, y, z);
     this.currPos.set(x, y, z);
     this.prevQuat.identity();
@@ -243,87 +242,77 @@ export class BallController {
     this.prevQuat.set(r.x, r.y, r.z, r.w);
   }
 
-  public stepPhysics(dt: number): void {
+  private readonly incoming = new THREE.Vector3();
+  private readonly incomingSpin = new THREE.Vector3();
+  private readonly contactNormal = new THREE.Vector3();
+  private touching = new Set<number>();
+
+  /**
+   * Replaces the engine's bounce off the arena: keeps 60% of the speed into the
+   * surface, and trades some sliding speed for spin (and spin for speed).
+   */
+  public resolveArenaBounce(): void {
+    const now = new Set<number>();
+    this.physics.world.contactPairsWith(this.collider, (other) => {
+      // Cars are handled separately; only the arena's membership bit matters here.
+      if (!((other.collisionGroups() >>> 16) & COLLISION_GROUP.ARENA)) return;
+      let touched = false;
+      this.physics.world.contactPair(this.collider, other, (manifold) => {
+        if (manifold.numContacts() === 0 || manifold.contactDist(0) > 0.05) return;
+        const n = manifold.normal();
+        this.contactNormal.set(n.x, n.y, n.z);
+        touched = true;
+      });
+      if (!touched) return;
+      now.add(other.handle);
+      if (this.touching.has(other.handle)) return;
+
+      const normal = this.contactNormal;
+      if (normal.dot(this.incoming) > 0) normal.negate();
+      const closing = -normal.dot(this.incoming);
+      // Gentle contact is rolling, which the physics engine already does well.
+      if (closing < 2.5) return;
+
+      const intoSurface = normal.clone().multiplyScalar(-closing);
+      const along = this.incoming.clone().sub(intoSurface);
+      const contactArm = normal.clone().multiplyScalar(-this.radius);
+      const slip = along.clone().add(this.incomingSpin.clone().cross(contactArm));
+
+      const velocity = this.incoming
+        .clone()
+        .addScaledVector(normal, closing * (1 + TUNING.ballRestitution));
+      const spin = this.incomingSpin.clone();
+      const slipSpeed = slip.length();
+      if (slipSpeed > 0.01) {
+        const grab =
+          Math.min(1, (TUNING.bounceFriction * closing) / slipSpeed) * TUNING.bounceSlipShare;
+        const change = slip.multiplyScalar(-grab);
+        velocity.add(change);
+        spin.addScaledVector(change.clone().cross(normal), TUNING.bounceSpinRate);
+      }
+      spin.clampLength(0, TUNING.ballMaxSpin);
+      this.body.setLinvel({ x: velocity.x, y: velocity.y, z: velocity.z }, true);
+      this.body.setAngvel({ x: spin.x, y: spin.y, z: spin.z }, true);
+    });
+    this.touching = now;
+  }
+
+  public stepPhysics(): void {
     const v = this.body.linvel();
     const av = this.body.angvel();
+    this.incomingSpin.set(av.x, av.y, av.z).clampLength(0, TUNING.ballMaxSpin);
+    this.body.setAngvel(this.incomingSpin, true);
+    this.incoming.set(v.x, v.y, v.z);
     const spd = Math.hypot(v.x, v.y, v.z);
-    if (spd > 78) {
-      const scale = 78 / spd;
+    if (spd > TUNING.ballMaxSpeed) {
+      const scale = TUNING.ballMaxSpeed / spd;
       this.body.setLinvel({ x: v.x * scale, y: v.y * scale, z: v.z * scale }, true);
+      this.incoming.multiplyScalar(scale);
     }
-
-    const mass = this.body.mass();
-    // Keep the ball's arc floaty enough to make controlled touches easier.
-    // Plus subtle Magnus curve force when ball spins rapidly in flight
-    const magnusX = (av.y * v.z - av.z * v.y) * 0.045 * mass * dt;
-    const magnusZ = (av.x * v.y - av.y * v.x) * 0.045 * mass * dt;
-    this.body.applyImpulse({ x: magnusX, y: 8.2 * mass * dt, z: magnusZ }, true);
+    // The coming step adds gravity before the ball reaches a surface.
+    this.incoming.y -= TUNING.gravity * this.physics.fixedDt;
   }
 
-  public applyDribbleAssist(
-    dt: number,
-    cars: ReadonlyArray<{
-      dribbleAssistEnabled: boolean;
-      isGrounded: boolean;
-      isBoosting: boolean;
-      isFlipping: () => boolean;
-      getPosition: (out: THREE.Vector3) => THREE.Vector3;
-      getVelocity: (out: THREE.Vector3) => THREE.Vector3;
-      getForward: (out: THREE.Vector3) => THREE.Vector3;
-    }>
-  ): void {
-    const bt = this.body.translation();
-    const bv = this.body.linvel();
-    const mass = this.body.mass();
-    const carPos = this.tmpDribbleCarPos;
-    const carVel = this.tmpDribbleCarVel;
-    const carFwd = this.tmpDribbleCarFwd;
-
-    for (const car of cars) {
-      if (!car.dribbleAssistEnabled || !car.isGrounded || car.isFlipping()) continue;
-      car.getPosition(carPos);
-      car.getVelocity(carVel);
-      car.getForward(carFwd);
-
-      const dx = bt.x - carPos.x;
-      const dy = bt.y - carPos.y;
-      const dz = bt.z - carPos.z;
-      const horizDist = Math.hypot(dx, dz);
-      const relVx = bv.x - carVel.x;
-      const relVz = bv.z - carVel.z;
-      const relHorizSpeed = Math.hypot(relVx, relVz);
-
-      // 1. Roof-carry stabilization (keeps ball cradled on roof/hood for dribbles & flicks)
-      if (horizDist < 2.8 && dy > 2.2 && dy < 4.1 && relHorizSpeed < 14.0) {
-        const carryX = carPos.x + carFwd.x * 0.45;
-        const carryZ = carPos.z + carFwd.z * 0.45;
-        const pullX = (carryX - bt.x) * 10 - relVx * 4.5;
-        const pullZ = (carryZ - bt.z) * 10 - relVz * 4.5;
-        const targetY = carPos.y + this.radius + 0.75;
-        const pullY = (targetY - bt.y) * 9 - (bv.y - carVel.y) * 4.5;
-        this.body.applyImpulse(
-          { x: pullX * mass * dt, y: pullY * mass * dt, z: pullZ * mass * dt },
-          true
-        );
-        break;
-      }
-
-      // 2. Ground front-bumper cradle (prevents ball squirting away on gentle turns)
-      if (bt.y < this.radius + 0.9 && horizDist > 1.6 && horizDist < 4.9 && relHorizSpeed < 12.0 && !car.isBoosting) {
-        const dirX = dx / horizDist;
-        const dirZ = dz / horizDist;
-        const fwdDot = dirX * carFwd.x + dirZ * carFwd.z;
-        if (fwdDot > 0.58) {
-          const targetX = carPos.x + carFwd.x * 3.65;
-          const targetZ = carPos.z + carFwd.z * 3.65;
-          const guideX = (targetX - bt.x) * 3.4 - relVx * 2.5;
-          const guideZ = (targetZ - bt.z) * 3.4 - relVz * 2.5;
-          this.body.applyImpulse({ x: guideX * mass * dt, y: 0, z: guideZ * mass * dt }, true);
-          break;
-        }
-      }
-    }
-  }
 
   public syncVisuals(alpha = 1): void {
     const t = this.body.translation();

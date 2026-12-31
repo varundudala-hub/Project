@@ -1,10 +1,14 @@
 import * as THREE from 'three';
+import { isMobileDevice } from '../core/device';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { ArenaDimensions, Team } from '../types/game';
 import { COLLISION_GROUP, makeCollisionGroups, PhysicsManager } from '../core/PhysicsManager';
 
 import { createSurface, Surface, SurfaceKind } from '../graphics/surfaces';
 import { buildAtmosphere, buildStadiumGreebles, buildTerrain } from '../graphics/scenery';
+
+import { buildFloodlights, buildGrandstands } from '../graphics/stadium';
+import { buildCurbs, buildGrass, MOW_STRIPES } from '../graphics/pitch';
 
 export const ARENA_DIMS: ArenaDimensions = {
   length: 128,
@@ -24,7 +28,7 @@ export class Arena {
 
   private readonly crowdUniforms = { uTime: { value: 0 }, uCheer: { value: 0 } };
   private dustMaterial!: THREE.ShaderMaterial;
-  private readonly lowDetail = window.matchMedia('(pointer: coarse)').matches;
+  private readonly lowDetail = isMobileDevice();
   private blueGoalLight!: THREE.PointLight;
   private orangeGoalLight!: THREE.PointLight;
   private ledBannerMatBlue!: THREE.MeshBasicMaterial;
@@ -62,34 +66,21 @@ export class Arena {
     canvas.height = 1536;
     const ctx = canvas.getContext('2d')!;
 
-    const bgGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    bgGrad.addColorStop(0, '#091b33');
-    bgGrad.addColorStop(0.5, '#0c2338');
-    bgGrad.addColorStop(1, '#261410');
-    ctx.fillStyle = bgGrad;
+    const stripeH = canvas.height / MOW_STRIPES;
+    for (let i = 0; i < MOW_STRIPES; i++) {
+      ctx.fillStyle = i % 2 === 0 ? '#23703c' : '#1a5830';
+      ctx.fillRect(0, i * stripeH, canvas.width, stripeH + 1);
+    }
+    const tint = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    tint.addColorStop(0, 'rgba(27,120,255,0.42)');
+    tint.addColorStop(0.32, 'rgba(27,120,255,0)');
+    tint.addColorStop(0.68, 'rgba(255,107,26,0)');
+    tint.addColorStop(1, 'rgba(255,107,26,0.42)');
+    ctx.fillStyle = tint;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    const stripes = 14;
-    const stripeH = canvas.height / stripes;
-    for (let i = 0; i < stripes; i++) {
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.055)' : 'rgba(0,0,0,0.08)';
-      ctx.fillRect(0, i * stripeH, canvas.width, stripeH);
-    }
-
-    ctx.strokeStyle = 'rgba(68, 210, 255, 0.14)';
-    ctx.lineWidth = 2;
-    const step = 40;
-    for (let y = 0; y <= canvas.height; y += step) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(canvas.width, y);
-      ctx.stroke();
-    }
-    for (let x = 0; x <= canvas.width; x += step) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, canvas.height);
-      ctx.stroke();
+    for (let i = 0; i < 60000; i++) {
+      ctx.fillStyle = Math.random() > 0.5 ? 'rgba(190,255,180,0.09)' : 'rgba(0,20,5,0.14)';
+      ctx.fillRect(Math.random() * canvas.width, Math.random() * canvas.height, 2, 5);
     }
 
     const padX = 36;
@@ -415,16 +406,18 @@ export class Arena {
     } = this.createPitchTextures();
     const pitchGeo = this.track(new THREE.PlaneGeometry(width, length, 128, 192));
     const pitchMat = this.track(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         map: pitchTex,
         roughnessMap: pitchRough,
-        normalMap: this.surface('turf', 11, 16).normalMap,
+        normalMap: this.surface('grass', 11, 16).normalMap,
         normalScale: new THREE.Vector2(0.35, 0.35),
         displacementMap: pitchDisplacement,
         displacementScale: 0.06,
         displacementBias: -0.03,
-        roughness: 0.48,
-        metalness: 0.2,
+        roughness: 0.8,
+        metalness: 0,
+        clearcoat: 0.12,
+        clearcoatRoughness: 0.45,
       })
     );
     const pitch = new THREE.Mesh(pitchGeo, pitchMat);
@@ -451,8 +444,10 @@ export class Arena {
         map: hexTex,
         transparent: true,
         opacity: 0.24,
-        roughness: 0.12,
+        roughness: 0.04,
         metalness: 0.25,
+        clearcoat: 1,
+        clearcoatRoughness: 0.02,
         side: THREE.DoubleSide,
         depthWrite: false,
       })
@@ -605,7 +600,18 @@ export class Arena {
     this.buildGoalVisuals('orange', halfL, 1, goalWidth, goalHeight, goalDepth);
 
     // 5. Stadium Seating & Lighting
-    this.buildStadiumSeating();
+    const track = <T extends { dispose: () => void }>(item: T): T => this.track(item);
+    buildGrandstands(
+      this.group,
+      this.dims,
+      this.surface('plating', 40, 2),
+      this.crowdUniforms,
+      track,
+      this.lowDetail
+    );
+    buildFloodlights(this.group, this.dims, track);
+    buildCurbs(this.group, this.getPerimeterSegments(), track);
+    if (!this.lowDetail) buildGrass(this.group, this.dims, track);
     this.buildGreebles();
     buildStadiumGreebles(
       this.group,
@@ -733,137 +739,6 @@ export class Arena {
     this.group.add(gFloor);
   }
 
-  private buildStadiumSeating(): void {
-    const { length, width } = this.dims;
-    const halfL = length / 2;
-    const halfW = width / 2;
-
-    const standMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0x17233c,
-        roughness: 0.9,
-        metalness: 0.55,
-        ...this.surface('plating', 3, 14),
-      })
-    );
-
-    for (let tier = 0; tier < 3; tier++) {
-      const tierGeo = this.track(new THREE.BoxGeometry(8, 3.2, length + 20));
-      const y = 3 + tier * 3.8;
-      const offset = halfW + 7 + tier * 6.5;
-
-      const leftStand = new THREE.Mesh(tierGeo, standMat);
-      leftStand.position.set(-offset, y, 0);
-      this.group.add(leftStand);
-
-      const rightStand = new THREE.Mesh(tierGeo, standMat);
-      rightStand.position.set(offset, y, 0);
-      this.group.add(rightStand);
-    }
-
-    for (let tier = 0; tier < 3; tier++) {
-      const endGeo = this.track(new THREE.BoxGeometry(width + 18, 3.2, 8));
-      const y = 6 + tier * 3.8;
-      const offset = halfL + 15 + tier * 6.5;
-
-      const blueEnd = new THREE.Mesh(endGeo, standMat);
-      blueEnd.position.set(0, y, -offset);
-      this.group.add(blueEnd);
-
-      const orangeEnd = new THREE.Mesh(endGeo, standMat);
-      orangeEnd.position.set(0, y, offset);
-      this.group.add(orangeEnd);
-    }
-
-    this.buildCrowd();
-
-    const towerGeo = this.track(new THREE.BoxGeometry(3.2, 46, 3.2));
-    const towerMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x162238, metalness: 0.75, roughness: 0.3 })
-    );
-    const panelGeo = this.track(new THREE.BoxGeometry(9, 3.8, 1.5));
-    const panelMat = this.track(new THREE.MeshBasicMaterial({ color: 0xe6f8ff }));
-    const beamGeo = this.track(new THREE.ConeGeometry(20, 68, 18, 1, true));
-    beamGeo.translate(0, -34, 0);
-    beamGeo.rotateX(Math.PI / 2);
-    const beamMat = this.track(
-      new THREE.MeshBasicMaterial({
-        color: 0x82dfff,
-        transparent: true,
-        opacity: 0.065,
-        blending: THREE.AdditiveBlending,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
-
-    const towerPositions: [number, number][] = [
-      [-halfW - 14, -halfL - 12],
-      [halfW + 14, -halfL - 12],
-      [-halfW - 14, halfL + 12],
-      [halfW + 14, halfL + 12],
-    ];
-    for (const [tx, tz] of towerPositions) {
-      const tower = new THREE.Mesh(towerGeo, towerMat);
-      tower.position.set(tx, 23, tz);
-      this.group.add(tower);
-
-      const panel = new THREE.Mesh(panelGeo, panelMat);
-      panel.position.set(tx, 46, tz);
-      panel.lookAt(0, 0, 0);
-      this.group.add(panel);
-
-      const beam = new THREE.Mesh(beamGeo, beamMat);
-      beam.position.set(tx, 45, tz);
-      beam.lookAt(tx * 0.25, 0, tz * 0.35);
-      this.group.add(beam);
-    }
-  }
-
-  /** Spectators are a single instanced draw call, animated entirely on the GPU. */
-  private buildCrowd(): void {
-    const halfL = this.dims.length / 2;
-    const halfW = this.dims.width / 2;
-    const spacing = this.lowDetail ? 3.2 : 1.35;
-    const seats: Array<[number, number, number]> = [];
-    for (let tier = 0; tier < 3; tier++) {
-      for (const side of [-1, 1]) {
-        for (let z = -halfL + 2; z <= halfL - 2; z += spacing) {
-          seats.push([side * (halfW + 6.5 + tier * 6.5), 5.3 + tier * 3.8, z]);
-        }
-        for (let x = -halfW + 2; x <= halfW - 2; x += spacing) {
-          seats.push([x, 8.3 + tier * 3.8, side * (halfL + 14 + tier * 6.5)]);
-        }
-      }
-    }
-
-    const geometry = this.track(new THREE.CapsuleGeometry(0.34, 0.62, 3, 8));
-    const material = this.track(new THREE.MeshBasicMaterial({ color: 0xffffff }));
-    material.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, this.crowdUniforms);
-      shader.vertexShader = `uniform float uTime;\nuniform float uCheer;\n${shader.vertexShader}`.replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        float phase = instanceMatrix[3].x * 1.7 + instanceMatrix[3].z * 2.3;
-        float jump = max(0.0, sin(uTime * mix(2.4, 14.0, uCheer) + phase));
-        transformed.y += jump * mix(0.12, 0.75, uCheer);`
-      );
-    };
-
-    const crowd = new THREE.InstancedMesh(geometry, material, seats.length);
-    const dummy = new THREE.Object3D();
-    const color = new THREE.Color();
-    seats.forEach(([x, y, z], i) => {
-      dummy.position.set(x, y + Math.random() * 0.2, z);
-      dummy.updateMatrix();
-      crowd.setMatrixAt(i, dummy.matrix);
-      color.setHex(Math.random() > 0.2 ? (z < 0 ? 0x2496ff : 0xff7724) : 0xffffff);
-      crowd.setColorAt(i, color.multiplyScalar(0.35 + Math.random() * 0.75));
-    });
-    crowd.computeBoundingSphere();
-    this.group.add(crowd);
-  }
-
   private buildGreebles(): void {
     const { length, width } = this.dims;
     const halfL = length / 2;
@@ -967,13 +842,13 @@ export class Arena {
   }
 
   private buildLighting(): void {
-    const hemi = new THREE.HemisphereLight(0x9ed4ff, 0x101828, 1.25);
+    const hemi = new THREE.HemisphereLight(0x9ed4ff, 0x14281c, 1.1);
     this.group.add(hemi);
 
     const mainDir = new THREE.DirectionalLight(0xffffff, 2.1);
     mainDir.position.set(28, 68, 22);
     mainDir.castShadow = true;
-    mainDir.shadow.mapSize.set(2048, 2048);
+    mainDir.shadow.mapSize.set(1024, 1024);
     mainDir.shadow.camera.near = 10;
     mainDir.shadow.camera.far = 190;
     mainDir.shadow.camera.left = -75;

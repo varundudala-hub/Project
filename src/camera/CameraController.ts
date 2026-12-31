@@ -110,7 +110,7 @@ export class CameraController {
     const targetBlend = this.ballCamEnabled ? 1 : 0;
     this.ballCamBlend += (targetBlend - this.ballCamBlend) * (1 - Math.exp(-11 * dt));
 
-    const baseDist = this.settings.cameraDistance + Math.min(2.6, (carSpeed / 58) * 2.6);
+    const baseDist = this.settings.cameraDistance + Math.min(2.6, (carSpeed / 50) * 2.6);
     const height = 4.2 + (this.settings.cameraDistance - 11) * 0.25 + this.ballCamBlend * 0.55;
 
     // Chase direction
@@ -168,7 +168,7 @@ export class CameraController {
     this.camera.lookAt(this.smoothLook);
 
     // Dynamic speed FOV widening
-    const targetFov = this.settings.cameraFov + Math.min(13, (carSpeed / 60) * 13);
+    const targetFov = this.settings.cameraFov + Math.min(13, (carSpeed / 50) * 13);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-8 * dt));
       this.camera.updateProjectionMatrix();

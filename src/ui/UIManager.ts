@@ -1,3 +1,4 @@
+import { isMobileDevice } from '../core/device';
 import {
   AIDifficulty,
   CarCustomization,
@@ -867,7 +868,7 @@ export class UIManager {
     this.boostArcEl.style.strokeDashoffset = String(offset);
 
     const cameraLabel = ballCamOn ? 'BALL CAM ON' : 'CHASE CAM';
-    const touchLayout = window.innerWidth <= 900 || navigator.maxTouchPoints > 0;
+    const touchLayout = isMobileDevice();
     const cameraHint = touchLayout ? cameraLabel : `[C] ${cameraLabel} | [ / ] DIST`;
     if (this.camBadgeEl.textContent !== cameraHint) {
       this.camBadgeEl.textContent = cameraHint;

@@ -64,7 +64,7 @@ export class BoostManager {
         x,
         z,
         isLarge,
-        amount: isLarge ? 100 : 15,
+        amount: isLarge ? 100 : 12,
         respawnTime: isLarge ? 10.0 : 4.0,
         cooldown: 0,
         active: true,
